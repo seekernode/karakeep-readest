@@ -13,7 +13,7 @@ patterns=(
   '\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b'
   '\b10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b'
   '\.ts\.net\b'
-  '[A-Za-z0-9._%+-]+@(?!example\.(com|org)\b|users\.noreply\.github\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  '[A-Za-z0-9][A-Za-z0-9._%+-]*@(?!example\.(com|org)\b|users\.noreply\.github\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 )
 if [[ -n "${LEAK_BLOCKLIST:-}" ]]; then
   while IFS= read -r line; do
