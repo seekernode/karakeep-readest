@@ -1,0 +1,279 @@
+import { Database } from "bun:sqlite";
+import type { BookLink, HighlightLink } from "./planner";
+
+export interface NoteFailure {
+  noteId: string;
+  bookmarkId: string;
+  reason: string;
+  at: number;
+}
+
+export interface ItemError {
+  /** `bookmark:<id>` or `note:<id>`. */
+  key: string;
+  action: string;
+  message: string;
+  attempts: number;
+  at: number;
+}
+
+export interface RunRecord {
+  id: number;
+  startedAt: number;
+  finishedAt: number | null;
+  dryRun: boolean;
+  actions: number;
+  errors: number;
+  summary: string;
+}
+
+/**
+ * The bridge's own records: which book holds which bookmark, which Karakeep
+ * highlight came from which Readest note, and what failed. SQLite, so a
+ * `sync` from the scheduler and one from the webhook listener share it.
+ */
+export class State {
+  readonly db: Database;
+
+  constructor(path: string) {
+    this.db = new Database(path, { create: true });
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS links (
+        bookmark_id TEXT PRIMARY KEY,
+        book_hash   TEXT NOT NULL,
+        content_key TEXT NOT NULL,
+        tombstoned  INTEGER NOT NULL DEFAULT 0,
+        updated_at  INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS links_hash ON links (book_hash);
+      CREATE TABLE IF NOT EXISTS highlights (
+        note_id      TEXT PRIMARY KEY,
+        highlight_id TEXT NOT NULL,
+        bookmark_id  TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS note_failures (
+        note_id     TEXT PRIMARY KEY,
+        bookmark_id TEXT NOT NULL,
+        reason      TEXT NOT NULL,
+        at          INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS errors (
+        key      TEXT PRIMARY KEY,
+        action   TEXT NOT NULL,
+        message  TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        at       INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS runs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        started_at  INTEGER NOT NULL,
+        finished_at INTEGER,
+        dry_run     INTEGER NOT NULL,
+        actions     INTEGER NOT NULL DEFAULT 0,
+        errors      INTEGER NOT NULL DEFAULT 0,
+        summary     TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS lock (
+        id  INTEGER PRIMARY KEY CHECK (id = 1),
+        pid INTEGER NOT NULL,
+        at  INTEGER NOT NULL
+      );
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Drops every link and highlight mapping, for `rebuild`. */
+  resetLinks(): void {
+    this.db.exec("DELETE FROM links; DELETE FROM highlights;");
+  }
+
+  links(): BookLink[] {
+    return this.db
+      .query<
+        { bookmark_id: string; book_hash: string; content_key: string; tombstoned: number },
+        []
+      >("SELECT bookmark_id, book_hash, content_key, tombstoned FROM links")
+      .all()
+      .map((r) => ({
+        bookmarkId: r.bookmark_id,
+        bookHash: r.book_hash,
+        contentKey: r.content_key,
+        tombstoned: r.tombstoned === 1,
+      }));
+  }
+
+  putLink(l: BookLink, now: number): void {
+    this.db
+      .query(
+        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (bookmark_id) DO UPDATE SET
+           book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5`,
+      )
+      .run(l.bookmarkId, l.bookHash, l.contentKey, l.tombstoned ? 1 : 0, now);
+  }
+
+  setTombstoned(bookmarkId: string, tombstoned: boolean, now: number): void {
+    this.db
+      .query("UPDATE links SET tombstoned = ?2, updated_at = ?3 WHERE bookmark_id = ?1")
+      .run(bookmarkId, tombstoned ? 1 : 0, now);
+  }
+
+  highlights(): HighlightLink[] {
+    return this.db
+      .query<{ note_id: string; highlight_id: string; bookmark_id: string }, []>(
+        "SELECT note_id, highlight_id, bookmark_id FROM highlights",
+      )
+      .all()
+      .map((r) => ({ noteId: r.note_id, highlightId: r.highlight_id, bookmarkId: r.bookmark_id }));
+  }
+
+  putHighlight(h: HighlightLink): void {
+    this.db
+      .query(
+        "INSERT OR REPLACE INTO highlights (note_id, highlight_id, bookmark_id) VALUES (?1, ?2, ?3)",
+      )
+      .run(h.noteId, h.highlightId, h.bookmarkId);
+  }
+
+  removeHighlight(noteId: string): void {
+    this.db.query("DELETE FROM highlights WHERE note_id = ?1").run(noteId);
+  }
+
+  noteFailures(): NoteFailure[] {
+    return this.db
+      .query<{ note_id: string; bookmark_id: string; reason: string; at: number }, []>(
+        "SELECT note_id, bookmark_id, reason, at FROM note_failures ORDER BY at",
+      )
+      .all()
+      .map((r) => ({ noteId: r.note_id, bookmarkId: r.bookmark_id, reason: r.reason, at: r.at }));
+  }
+
+  putNoteFailure(f: NoteFailure): void {
+    this.db
+      .query(
+        "INSERT OR REPLACE INTO note_failures (note_id, bookmark_id, reason, at) VALUES (?1, ?2, ?3, ?4)",
+      )
+      .run(f.noteId, f.bookmarkId, f.reason, f.at);
+  }
+
+  errors(): ItemError[] {
+    return this.db
+      .query<ItemError, []>("SELECT key, action, message, attempts, at FROM errors ORDER BY at")
+      .all();
+  }
+
+  recordError(key: string, action: string, message: string, now: number): void {
+    this.db
+      .query(
+        `INSERT INTO errors (key, action, message, attempts, at) VALUES (?1, ?2, ?3, 1, ?4)
+         ON CONFLICT (key) DO UPDATE SET
+           action = ?2, message = ?3, attempts = attempts + 1, at = ?4`,
+      )
+      .run(key, action, message, now);
+  }
+
+  clearError(key: string): void {
+    this.db.query("DELETE FROM errors WHERE key = ?1").run(key);
+  }
+
+  /** Forgets failures and errors so the next sync retries; one bookmark, or all when null. */
+  clearFailures(bookmarkId: string | null): number {
+    if (bookmarkId === null) {
+      const n = this.db.query("DELETE FROM note_failures").run().changes;
+      return n + this.db.query("DELETE FROM errors").run().changes;
+    }
+    const n = this.db
+      .query("DELETE FROM note_failures WHERE bookmark_id = ?1")
+      .run(bookmarkId).changes;
+    const noteKeys = this.db
+      .query<{ note_id: string }, [string]>("SELECT note_id FROM highlights WHERE bookmark_id = ?1")
+      .all(bookmarkId)
+      .map((r) => `note:${r.note_id}`);
+    let m = this.db
+      .query("DELETE FROM errors WHERE key = ?1")
+      .run(`bookmark:${bookmarkId}`).changes;
+    for (const k of noteKeys)
+      m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
+    return n + m;
+  }
+
+  startRun(now: number, dryRun: boolean): number {
+    return Number(
+      this.db
+        .query("INSERT INTO runs (started_at, dry_run) VALUES (?1, ?2)")
+        .run(now, dryRun ? 1 : 0).lastInsertRowid,
+    );
+  }
+
+  finishRun(id: number, now: number, actions: number, errors: number, summary: string): void {
+    this.db
+      .query(
+        "UPDATE runs SET finished_at = ?2, actions = ?3, errors = ?4, summary = ?5 WHERE id = ?1",
+      )
+      .run(id, now, actions, errors, summary);
+    // Keep a bounded history.
+    this.db.query("DELETE FROM runs WHERE id <= ?1 - 500").run(id);
+  }
+
+  lastRun(): RunRecord | null {
+    const r = this.db
+      .query<
+        {
+          id: number;
+          started_at: number;
+          finished_at: number | null;
+          dry_run: number;
+          actions: number;
+          errors: number;
+          summary: string;
+        },
+        []
+      >("SELECT * FROM runs WHERE dry_run = 0 ORDER BY id DESC LIMIT 1")
+      .get();
+    if (!r) return null;
+    return {
+      id: r.id,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      dryRun: r.dry_run === 1,
+      actions: r.actions,
+      errors: r.errors,
+      summary: r.summary,
+    };
+  }
+
+  /**
+   * Takes the run lock, so a scheduled sync and a webhook-triggered one never
+   * overlap. A lock older than `staleMs`, or held by a process that is gone,
+   * is taken over.
+   */
+  tryLock(pid: number, now: number, staleMs: number, alive: (pid: number) => boolean): boolean {
+    const tx = this.db.transaction(() => {
+      const held = this.db
+        .query<{ pid: number; at: number }, []>("SELECT pid, at FROM lock WHERE id = 1")
+        .get();
+      if (held && held.pid !== pid && now - held.at < staleMs && alive(held.pid)) return false;
+      this.db.query("INSERT OR REPLACE INTO lock (id, pid, at) VALUES (1, ?1, ?2)").run(pid, now);
+      return true;
+    });
+    return tx.immediate();
+  }
+
+  unlock(pid: number): void {
+    this.db.query("DELETE FROM lock WHERE id = 1 AND pid = ?1").run(pid);
+  }
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
