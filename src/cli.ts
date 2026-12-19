@@ -1,18 +1,223 @@
 #!/usr/bin/env bun
-const USAGE = `karakeep-readest <command>
+import { type Config, loadConfig } from "./config";
+import { httpImageFetcher } from "./images";
+import { httpKarakeep } from "./karakeep";
+import { httpReadest } from "./readest";
+import { rebuild } from "./rebuild";
+import { errorMessage } from "./redact";
+import { SyncTrigger, webhookHandler } from "./serve";
+import { processAlive, State } from "./state";
+import { runSync, type SyncDeps, type SyncReport } from "./sync";
+
+const USAGE = `karakeep-readest <command> [--dry-run]
 
   sync                     run one reconcile pass
   serve                    listen for Karakeep webhooks and trigger syncs
   status                   linked items, failures, last run
-  resync <bookmarkId|--all>
+  resync <bookmarkId|--all>  forget recorded failures so the next sync retries them
   rebuild                  recreate the state DB from both servers
   doctor                   check connectivity and credentials
+
+Configuration comes from the environment; see .env.example.
 `;
 
-const [command] = process.argv.slice(2);
-if (!command || command === "help" || command === "--help") {
-  process.stdout.write(USAGE);
-} else {
-  process.stderr.write(`karakeep-readest: '${command}' is not implemented yet\n`);
-  process.exit(2);
+// A pass that holds the lock longer than this is assumed dead.
+const LOCK_STALE_MS = 30 * 60 * 1000;
+
+const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+
+function deps(cfg: Config, state: State): SyncDeps {
+  return {
+    karakeep: httpKarakeep(cfg.karakeepUrl, cfg.karakeepApiKey),
+    readest: httpReadest(cfg.readestUrl, {
+      authUrl: cfg.readestAuthUrl,
+      anonKey: cfg.readestAnonKey,
+      email: cfg.readestEmail,
+      password: cfg.readestPassword,
+    }),
+    state,
+    fetchImage: httpImageFetcher(),
+    now: Date.now,
+    log,
+    groupName: cfg.groupName,
+    maxUploads: cfg.maxUploadsPerRun,
+  };
 }
+
+function summarize(r: SyncReport): string {
+  const counts = new Map<string, number>();
+  for (const a of r.planned) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+  const planned = [...counts].map(([k, n]) => `${k}=${n}`).join(" ") || "nothing to do";
+  return `${planned}; done=${r.done} failed=${r.failed.length} deferred=${r.deferred} held=${r.held}`;
+}
+
+/** One sync under the run lock; false when another pass holds it. */
+async function lockedSync(d: SyncDeps, dryRun: boolean): Promise<boolean> {
+  const { state } = d;
+  if (!state.tryLock(process.pid, Date.now(), LOCK_STALE_MS, processAlive)) {
+    log("another sync is running; skipped");
+    return false;
+  }
+  const run = state.startRun(Date.now(), dryRun);
+  try {
+    const report = await runSync(d, { dryRun });
+    const summary = summarize(report);
+    state.finishRun(run, Date.now(), report.done, report.failed.length, summary);
+    log(`${dryRun ? "dry run: " : ""}${summary}`);
+    return true;
+  } catch (e) {
+    state.finishRun(run, Date.now(), 0, 1, `pass failed: ${errorMessage(e)}`);
+    throw e;
+  } finally {
+    state.unlock(process.pid);
+  }
+}
+
+function status(state: State): void {
+  const links = state.links();
+  const live = links.filter((l) => !l.tombstoned).length;
+  const out: string[] = [
+    `books: ${live} on the shelf, ${links.length - live} removed`,
+    `highlights sent to Karakeep: ${state.highlights().length}`,
+  ];
+  const last = state.lastRun();
+  out.push(
+    last
+      ? `last sync: ${new Date(last.startedAt).toISOString()} ${last.finishedAt ? "" : "(unfinished) "}${last.summary}`
+      : "last sync: never",
+  );
+  const failures = state.noteFailures();
+  out.push(`highlights that could not be placed: ${failures.length}`);
+  for (const f of failures) out.push(`  note ${f.noteId} on ${f.bookmarkId}: ${f.reason}`);
+  const errors = state.errors();
+  out.push(`items with errors: ${errors.length}`);
+  for (const e of errors) out.push(`  ${e.key} ${e.action} x${e.attempts}: ${e.message}`);
+  process.stdout.write(`${out.join("\n")}\n`);
+}
+
+async function doctor(): Promise<boolean> {
+  let ok = true;
+  const check = async (
+    name: string,
+    fn: () => Promise<string | undefined> | string | undefined,
+  ) => {
+    try {
+      const note = await fn();
+      process.stdout.write(`ok    ${name}${note ? ` (${note})` : ""}\n`);
+    } catch (e) {
+      ok = false;
+      process.stdout.write(`FAIL  ${name}: ${errorMessage(e)}\n`);
+    }
+  };
+  let cfg: Config | null = null;
+  await check("configuration", () => {
+    cfg = loadConfig();
+    return undefined;
+  });
+  if (!cfg) return false;
+  const c: Config = cfg;
+  const d = deps(c, new State(c.stateDb));
+  await check("karakeep: reachable, API key accepted", () =>
+    d.karakeep.ping().then(() => undefined),
+  );
+  await check("readest: reachable, sign-in works", () => d.readest.ping().then(() => undefined));
+  await check("state database: writable", () => {
+    d.state.db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+    return c.stateDb;
+  });
+  await check("webhook secret", () => {
+    if (!c.webhookSecret)
+      throw new Error("WEBHOOK_SECRET is not set; `serve` will refuse to start");
+    if (c.webhookSecret.length < 24)
+      throw new Error("WEBHOOK_SECRET is shorter than 24 characters");
+    return undefined;
+  });
+  d.state.close();
+  return ok;
+}
+
+function serve(cfg: Config): void {
+  if (!cfg.webhookSecret) throw new Error("WEBHOOK_SECRET must be set to serve webhooks");
+  const d = deps(cfg, new State(cfg.stateDb));
+  const trigger = new SyncTrigger(
+    () => lockedSync(d, false),
+    3_000,
+    30_000,
+    (e) => log(`sync failed: ${errorMessage(e)}`),
+  );
+  const handle = webhookHandler(cfg.webhookSecret, () => trigger.fire());
+  const server = Bun.serve({
+    hostname: cfg.listenHost,
+    port: cfg.listenPort,
+    fetch: handle,
+  });
+  log(`listening on ${server.hostname}:${server.port}`);
+}
+
+async function main(argv: string[]): Promise<number> {
+  const dryRun = argv.includes("--dry-run");
+  const args = argv.filter((a) => a !== "--dry-run");
+  const [command, arg] = args;
+  switch (command) {
+    case "sync": {
+      const cfg = loadConfig();
+      const state = new State(cfg.stateDb);
+      try {
+        await lockedSync(deps(cfg, state), dryRun);
+      } finally {
+        state.close();
+      }
+      return 0;
+    }
+    case "status": {
+      const state = new State(loadConfig().stateDb);
+      status(state);
+      state.close();
+      return 0;
+    }
+    case "resync": {
+      if (!arg) {
+        process.stderr.write("usage: karakeep-readest resync <bookmarkId|--all>\n");
+        return 2;
+      }
+      const state = new State(loadConfig().stateDb);
+      const n = state.clearFailures(arg === "--all" ? null : arg);
+      state.close();
+      log(`cleared ${n} recorded failures; the next sync retries them`);
+      return 0;
+    }
+    case "rebuild": {
+      const cfg = loadConfig();
+      const state = new State(cfg.stateDb);
+      try {
+        await rebuild(deps(cfg, state), { dryRun });
+      } finally {
+        state.close();
+      }
+      return 0;
+    }
+    case "doctor":
+      return (await doctor()) ? 0 : 1;
+    case "serve":
+      serve(loadConfig());
+      return -1;
+    case undefined:
+    case "help":
+    case "--help":
+      process.stdout.write(USAGE);
+      return 0;
+    default:
+      process.stderr.write(`karakeep-readest: unknown command '${command}'\n${USAGE}`);
+      return 2;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    if (code >= 0) process.exit(code);
+  },
+  (e) => {
+    process.stderr.write(`karakeep-readest: ${errorMessage(e)}\n`);
+    process.exit(1);
+  },
+);
