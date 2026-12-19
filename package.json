@@ -1,0 +1,25 @@
+{
+  "name": "karakeep-readest",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "karakeep-readest": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test src",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome format --write ."
+  },
+  "dependencies": {
+    "js-md5": "^0.8.3",
+    "linkedom": "^0.18.12"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.0",
+    "@types/bun": "latest",
+    "typescript": "^5.9.0"
+  }
+}
