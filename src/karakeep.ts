@@ -1,0 +1,130 @@
+import type { KarakeepBookmark } from "./article";
+import { type Fetch, request } from "./http";
+
+export type HighlightColor = "yellow" | "red" | "green" | "blue";
+
+export interface NewHighlight {
+  bookmarkId: string;
+  startOffset: number;
+  endOffset: number;
+  color: HighlightColor;
+  text: string;
+  prefix: string;
+  suffix: string;
+  note: string | null;
+}
+
+/** The Karakeep calls the bridge makes (see `docs/spec/karakeep.md`). */
+export interface Highlight extends NewHighlight {
+  id: string;
+}
+
+export interface Karakeep {
+  /** Fails unless the server is reachable and the API key is valid. */
+  ping(): Promise<void>;
+  /** Every unarchived bookmark, with article HTML inline where Karakeep has it. */
+  listUnarchived(): Promise<KarakeepBookmark[]>;
+  /** One bookmark with its content; null when it no longer exists. */
+  getBookmark(id: string): Promise<KarakeepBookmark | null>;
+  /** The article HTML stored as a `linkHtmlContent` asset. */
+  getAssetText(assetId: string): Promise<string>;
+  setArchived(id: string, archived: boolean): Promise<void>;
+  listHighlights(bookmarkId: string): Promise<Highlight[]>;
+  createHighlight(h: NewHighlight): Promise<{ id: string }>;
+  /** Removes a highlight; one already gone counts as removed. */
+  deleteHighlight(id: string): Promise<void>;
+}
+
+const PAGE_SIZE = 50;
+
+export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = fetch): Karakeep {
+  const api = `${baseUrl}/api/v1`;
+  const auth = { Authorization: `Bearer ${apiKey}` };
+  const json = { ...auth, "Content-Type": "application/json" };
+
+  return {
+    async ping() {
+      await request(fetchFn, "GET", `${api}/users/me`, { headers: auth });
+    },
+
+    async listUnarchived() {
+      const out: KarakeepBookmark[] = [];
+      let cursor: string | null = null;
+      do {
+        const q = new URLSearchParams({
+          archived: "false",
+          includeContent: "true",
+          limit: String(PAGE_SIZE),
+        });
+        if (cursor) q.set("cursor", cursor);
+        const res = await request(fetchFn, "GET", `${api}/bookmarks?${q}`, { headers: auth });
+        const page = (await res.json()) as {
+          bookmarks: KarakeepBookmark[];
+          nextCursor: string | null;
+        };
+        out.push(...page.bookmarks);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
+    },
+
+    async getBookmark(id) {
+      const res = await request(
+        fetchFn,
+        "GET",
+        `${api}/bookmarks/${encodeURIComponent(id)}?includeContent=true`,
+        { headers: auth, allow: [404] },
+      );
+      if (res.status === 404) return null;
+      return (await res.json()) as KarakeepBookmark;
+    },
+
+    async getAssetText(assetId) {
+      // A 307 points at a presigned URL that must be fetched without Karakeep credentials.
+      const res = await request(fetchFn, "GET", `${api}/assets/${encodeURIComponent(assetId)}`, {
+        headers: auth,
+        redirect: "manual",
+        allow: [301, 302, 303, 307, 308],
+      });
+      const location = res.headers.get("location");
+      if (res.status >= 300 && location) {
+        const target = new URL(location, api).href;
+        return (await request(fetchFn, "GET", target)).text();
+      }
+      return res.text();
+    },
+
+    async setArchived(id, archived) {
+      await request(fetchFn, "PATCH", `${api}/bookmarks/${encodeURIComponent(id)}`, {
+        headers: json,
+        body: JSON.stringify({ archived }),
+      });
+    },
+
+    async listHighlights(bookmarkId) {
+      const res = await request(
+        fetchFn,
+        "GET",
+        `${api}/bookmarks/${encodeURIComponent(bookmarkId)}/highlights`,
+        { headers: auth },
+      );
+      return ((await res.json()) as { highlights: Highlight[] }).highlights;
+    },
+
+    async createHighlight(h) {
+      const res = await request(fetchFn, "POST", `${api}/highlights`, {
+        headers: json,
+        body: JSON.stringify(h),
+      });
+      const created = (await res.json()) as { id: string };
+      return { id: created.id };
+    },
+
+    async deleteHighlight(id) {
+      await request(fetchFn, "DELETE", `${api}/highlights/${encodeURIComponent(id)}`, {
+        headers: auth,
+        allow: [404],
+      });
+    },
+  };
+}

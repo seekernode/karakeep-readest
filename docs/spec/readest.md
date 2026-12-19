@@ -33,6 +33,13 @@ fallback accepts the `<hash>.<ext>` key the bridge uses.
   returns `{books, notes, configs, ...}` as DB rows (snake_case).
 - Push: `POST <API>/sync` `{books: [], notes: [], configs: []}` with camelCase records
   (`utils/transform.ts:79` books, `:206` notes). The server stamps `updated_at` itself.
+- **A pushed record overwrites the whole row:** the server writes NULL into every column
+  the record leaves out (reading progress, tags, cover). The bridge changes a book by
+  re-pushing the pulled record whole, with `updatedAt` newer than the server's.
+- Reading status merges on its own stamp: a pushed `readingStatus` wins only if its
+  `readingStatusUpdatedAt` is at least the server's, so a resurrect sets both.
+- Pulled timestamps are ISO strings; pushed ones are ms. `metadata` is pulled as a JSON
+  string and pushed as an object.
 
 Book record the bridge pushes:
 

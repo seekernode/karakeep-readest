@@ -8,13 +8,14 @@ relative to that repo. REST base is `<KARAKEEP_URL>/api/v1`, auth is
 
 | Call | Use |
 |---|---|
+| `GET /users/me` | `doctor`: the key is valid |
 | `GET /bookmarks?archived=false&includeContent=true&limit=&cursor=` | the reading list; page with `nextCursor` until `null` |
 | `GET /bookmarks/{id}?includeContent=true` | one bookmark with its article HTML |
 | `PATCH /bookmarks/{id}` `{"archived": true\|false}` | archive (never `DELETE`) |
-| `GET /bookmarks/{id}/highlights` | highlights on one bookmark |
+| `GET /bookmarks/{id}/highlights` | highlights on one bookmark (`rebuild` matches them to notes) |
 | `POST /highlights` | create a highlight (body below) |
 | `DELETE /highlights/{id}` | only for highlights the bridge created |
-| `GET /assets/{id}` | binary asset; fallback when article HTML is not inline |
+| `GET /assets/{id}` | binary asset; fallback when article HTML is not inline. May answer 307 to a presigned URL, which is fetched **without** the API key |
 
 Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :1017,
 `/bookmarks/{bookmarkId}` :1491, `/bookmarks/{bookmarkId}/highlights` :2337,
