@@ -1,0 +1,385 @@
+import { describe, expect, test } from "bun:test";
+import {
+  type Action,
+  type BookLink,
+  type HighlightLink,
+  type KBookmark,
+  type PlanInput,
+  plan,
+  type RBook,
+  type RNote,
+} from "./planner";
+
+const bm = (id: string, over: Partial<KBookmark> = {}): KBookmark => ({
+  id,
+  state: "unarchived",
+  contentKey: `k-${id}`,
+  ...over,
+});
+const book = (hash: string, over: Partial<RBook> = {}): RBook => ({
+  hash,
+  readingStatus: "unread",
+  deletedAt: null,
+  ...over,
+});
+const link = (bookmarkId: string, bookHash: string, over: Partial<BookLink> = {}): BookLink => ({
+  bookmarkId,
+  bookHash,
+  contentKey: `k-${bookmarkId}`,
+  tombstoned: false,
+  ...over,
+});
+const note = (id: string, bookHash: string, over: Partial<RNote> = {}): RNote => ({
+  id,
+  bookHash,
+  type: "annotation",
+  text: "a quoted line",
+  note: "",
+  color: "yellow",
+  deletedAt: null,
+  ...over,
+});
+
+function input(over: Partial<PlanInput>): PlanInput {
+  return {
+    bookmarks: [],
+    books: [],
+    notes: [],
+    links: [],
+    highlights: [],
+    failedNotes: [],
+    ...over,
+  };
+}
+
+// One test per row of the reconcile table in the design.
+describe("plan: the reconcile table", () => {
+  test("unarchived in Karakeep, not in Readest: upload", () => {
+    expect(plan(input({ bookmarks: [bm("a")] }))).toEqual([{ kind: "upload", bookmarkId: "a" }]);
+  });
+
+  test("archived in Karakeep: tombstone the book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "archived" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: true },
+    ]);
+  });
+
+  test("deleted in Karakeep: tombstone the book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "deleted" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: true },
+    ]);
+  });
+
+  test("unarchived again after the bridge tombstoned it: resurrect", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { deletedAt: 5, readingStatus: "reading" })],
+        links: [link("a", "h", { tombstoned: true })],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "resurrect", bookmarkId: "a", bookHash: "h", readingStatus: "reading" },
+    ]);
+  });
+
+  test("finished in Readest: archive in Karakeep and tombstone the book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "archive", bookmarkId: "a", reason: "finished" },
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: true },
+    ]);
+  });
+
+  test("deleted in Readest by the reader: archive in Karakeep", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { deletedAt: 5 })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "archive", bookmarkId: "a", reason: "deleted-in-readest" },
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: false },
+    ]);
+  });
+
+  test("new highlight in Readest: create it in Karakeep", () => {
+    const n = note("n1", "h");
+    const actions = plan(
+      input({ bookmarks: [bm("a")], books: [book("h")], links: [link("a", "h")], notes: [n] }),
+    );
+    expect(actions).toEqual([{ kind: "create-highlight", bookmarkId: "a", note: n }]);
+  });
+
+  test("highlight deleted in Readest: delete the one the bridge created", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h", { deletedAt: 9 })],
+        highlights: [{ noteId: "n1", highlightId: "kh1", bookmarkId: "a" }],
+      }),
+    );
+    expect(actions).toEqual([{ kind: "delete-highlight", noteId: "n1", highlightId: "kh1" }]);
+  });
+
+  test("highlight deleted in Karakeep: nothing", () => {
+    // The bridge still maps the note to a highlight Karakeep no longer has; it does not recreate it.
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h")],
+        highlights: [{ noteId: "n1", highlightId: "gone", bookmarkId: "a" }],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("re-crawled article with highlights: keep the old book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { contentKey: "k-new" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h")],
+        highlights: [{ noteId: "n1", highlightId: "kh1", bookmarkId: "a" }],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("re-crawled article never highlighted: replace the book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { contentKey: "k-new" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([{ kind: "replace", bookmarkId: "a", oldHash: "h" }]);
+  });
+});
+
+describe("plan: edges", () => {
+  test("skips bookmarks with nothing to read", () => {
+    expect(plan(input({ bookmarks: [bm("a", { contentKey: null })] }))).toEqual([]);
+  });
+
+  test("leaves a linked bookmark alone when its Karakeep state is unknown", () => {
+    expect(
+      plan(input({ books: [book("h", { readingStatus: "finished" })], links: [link("a", "h")] })),
+    ).toEqual([]);
+  });
+
+  test("re-uploads a linked article whose book vanished from Readest", () => {
+    expect(plan(input({ bookmarks: [bm("a")], links: [link("a", "h")] }))).toEqual([
+      { kind: "upload", bookmarkId: "a" },
+    ]);
+  });
+
+  test("resurrecting a finished book resets it to unread so it is not archived again", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { deletedAt: 5, readingStatus: "finished" })],
+        links: [link("a", "h", { tombstoned: true })],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "resurrect", bookmarkId: "a", bookHash: "h", readingStatus: "unread" },
+    ]);
+  });
+
+  test("a book the reader deleted while already archived is only marked, so a later unarchive resurrects it", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "archived" })],
+        books: [book("h", { deletedAt: 5 })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: false },
+    ]);
+  });
+
+  test("finishing wins over a re-crawl", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { contentKey: "k-new" })],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["archive", "tombstone"]);
+  });
+
+  test("a re-crawl with an unsynced Readest highlight still keeps the old book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { contentKey: "k-new" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h")],
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["create-highlight"]);
+  });
+
+  test("highlights go to Karakeep before the article is archived", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+        notes: [note("n1", "h")],
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["create-highlight", "archive", "tombstone"]);
+  });
+
+  test("ignores notes that are not highlights, are empty, failed before, or sit on unlinked books", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [
+          note("bm", "h", { type: "bookmark" }),
+          note("empty", "h", { text: "  " }),
+          note("failed", "h"),
+          note("other", "someone-elses-book"),
+        ],
+        failedNotes: ["failed"],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("does not create highlights on a bookmark deleted in Karakeep", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "deleted" })],
+        books: [book("h", { deletedAt: 3 })],
+        links: [link("a", "h", { tombstoned: true })],
+        notes: [note("n1", "h")],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("a deleted note the bridge never mapped needs nothing", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h", { deletedAt: 4 })],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+});
+
+/** Applies actions the way the executor will, so a second plan can be checked. */
+function apply(s: PlanInput, actions: Action[]): PlanInput {
+  const next = structuredClone(s);
+  const byId = (id: string) => next.bookmarks.find((b) => b.id === id) as KBookmark;
+  const linkOf = (id: string) => next.links.find((l) => l.bookmarkId === id);
+  let n = 0;
+  for (const a of actions) {
+    switch (a.kind) {
+      case "upload":
+      case "replace": {
+        const hash = `book-${a.bookmarkId}-${n++}`;
+        if (a.kind === "replace") {
+          const old = next.books.find((b) => b.hash === a.oldHash);
+          if (old) old.deletedAt = 1;
+        }
+        next.books.push(book(hash));
+        next.links = next.links.filter((l) => l.bookmarkId !== a.bookmarkId);
+        next.links.push(
+          link(a.bookmarkId, hash, { contentKey: byId(a.bookmarkId).contentKey ?? "" }),
+        );
+        break;
+      }
+      case "tombstone": {
+        const b = next.books.find((x) => x.hash === a.bookHash);
+        if (b && a.pushDelete) b.deletedAt = 1;
+        (linkOf(a.bookmarkId) as BookLink).tombstoned = true;
+        break;
+      }
+      case "resurrect": {
+        const b = next.books.find((x) => x.hash === a.bookHash) as RBook;
+        b.deletedAt = null;
+        b.readingStatus = a.readingStatus;
+        (linkOf(a.bookmarkId) as BookLink).tombstoned = false;
+        break;
+      }
+      case "archive":
+        byId(a.bookmarkId).state = "archived";
+        break;
+      case "create-highlight":
+        next.highlights.push({
+          noteId: a.note.id,
+          highlightId: `kh-${a.note.id}`,
+          bookmarkId: a.bookmarkId,
+        });
+        break;
+      case "delete-highlight":
+        next.highlights = next.highlights.filter((h: HighlightLink) => h.noteId !== a.noteId);
+        break;
+    }
+  }
+  return next;
+}
+
+describe("plan: idempotent", () => {
+  const states: Record<string, PlanInput> = {
+    "fresh library": input({ bookmarks: [bm("a"), bm("b"), bm("c", { contentKey: null })] }),
+    "finished with a highlight": input({
+      bookmarks: [bm("a")],
+      books: [book("h", { readingStatus: "finished" })],
+      links: [link("a", "h")],
+      notes: [note("n1", "h"), note("n2", "h", { deletedAt: 3 })],
+      highlights: [{ noteId: "n2", highlightId: "kh2", bookmarkId: "a" }],
+    }),
+    "archived, reader-deleted and re-crawled mix": input({
+      bookmarks: [bm("a", { state: "archived" }), bm("b"), bm("c", { contentKey: "k-new" })],
+      books: [book("ha"), book("hb", { deletedAt: 2 }), book("hc")],
+      links: [link("a", "ha"), link("b", "hb"), link("c", "hc")],
+    }),
+  };
+  for (const [name, s] of Object.entries(states)) {
+    test(`a second pass after "${name}" plans nothing`, () => {
+      const first = plan(s);
+      expect(first.length).toBeGreaterThan(0);
+      expect(plan(apply(s, first))).toEqual([]);
+    });
+  }
+});

@@ -1,0 +1,165 @@
+/**
+ * The reconcile planner: from the current state of Karakeep, Readest and the
+ * bridge's own links, the list of actions that brings them in step. Pure, so
+ * every rule is testable without a server, and idempotent: applying its
+ * actions and planning again yields nothing.
+ */
+
+export type ReadingStatus = "unread" | "reading" | "finished" | "abandoned";
+
+export interface KBookmark {
+  id: string;
+  state: "unarchived" | "archived" | "deleted";
+  /** Version of the article (see `contentKey`); null when there is nothing to read. */
+  contentKey: string | null;
+}
+
+export interface RBook {
+  hash: string;
+  readingStatus: ReadingStatus | null;
+  deletedAt: number | null;
+}
+
+export interface RNote {
+  id: string;
+  bookHash: string;
+  type: string;
+  text: string | null;
+  note: string | null;
+  color: string | null;
+  deletedAt: number | null;
+  xpointer0?: string | null;
+  cfi?: string | null;
+}
+
+/** The bridge's record of which book holds which bookmark. */
+export interface BookLink {
+  bookmarkId: string;
+  bookHash: string;
+  contentKey: string;
+  /** The book is deleted in Readest and the bridge has acted on it. */
+  tombstoned: boolean;
+}
+
+/** A Karakeep highlight the bridge created from a Readest note. */
+export interface HighlightLink {
+  noteId: string;
+  highlightId: string;
+  bookmarkId: string;
+}
+
+export interface PlanInput {
+  /** Every unarchived bookmark, plus the current state of every linked one. */
+  bookmarks: KBookmark[];
+  books: RBook[];
+  notes: RNote[];
+  links: BookLink[];
+  highlights: HighlightLink[];
+  /** Notes whose quote could not be located; skipped until a resync clears them. */
+  failedNotes: string[];
+}
+
+export type Action =
+  | { kind: "upload"; bookmarkId: string }
+  | { kind: "replace"; bookmarkId: string; oldHash: string }
+  /** `pushDelete: false` when the book is already deleted and only the link needs marking. */
+  | { kind: "tombstone"; bookmarkId: string; bookHash: string; pushDelete: boolean }
+  | { kind: "resurrect"; bookmarkId: string; bookHash: string; readingStatus: ReadingStatus }
+  | { kind: "archive"; bookmarkId: string; reason: "finished" | "deleted-in-readest" }
+  | { kind: "create-highlight"; bookmarkId: string; note: RNote }
+  | { kind: "delete-highlight"; noteId: string; highlightId: string };
+
+const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
+
+export function plan(s: PlanInput): Action[] {
+  const bookmarks = byKey(s.bookmarks, (b) => b.id);
+  const books = byKey(s.books, (b) => b.hash);
+  const links = byKey(s.links, (l) => l.bookmarkId);
+  const linkByHash = byKey(s.links, (l) => l.bookHash);
+  const highlights = byKey(s.highlights, (h) => h.noteId);
+  const failed = new Set(s.failedNotes);
+
+  const highlightNotes = s.notes.filter(
+    (n) => n.type === "annotation" && (n.text ?? "").trim() !== "" && linkByHash.has(n.bookHash),
+  );
+  const liveNotesByHash = new Set(
+    highlightNotes.filter((n) => !n.deletedAt).map((n) => n.bookHash),
+  );
+  const bookmarksWithHighlights = new Set(s.highlights.map((h) => h.bookmarkId));
+
+  const highlightActions: Action[] = [];
+  for (const n of [...highlightNotes].sort((a, b) => a.id.localeCompare(b.id))) {
+    const bookmarkId = (linkByHash.get(n.bookHash) as BookLink).bookmarkId;
+    const mapped = highlights.get(n.id);
+    if (n.deletedAt) {
+      if (mapped)
+        highlightActions.push({
+          kind: "delete-highlight",
+          noteId: n.id,
+          highlightId: mapped.highlightId,
+        });
+      continue;
+    }
+    const state = bookmarks.get(bookmarkId)?.state;
+    if (mapped || failed.has(n.id) || !state || state === "deleted") continue;
+    highlightActions.push({ kind: "create-highlight", bookmarkId, note: n });
+  }
+
+  const bookActions: Action[] = [];
+  const ids = [...new Set([...bookmarks.keys(), ...links.keys()])].sort();
+  for (const id of ids) {
+    const b = bookmarks.get(id);
+    const l = links.get(id);
+    if (!b) continue; // linked, but its Karakeep state is unknown this pass: do nothing
+    if (!l) {
+      if (b.state === "unarchived" && b.contentKey)
+        bookActions.push({ kind: "upload", bookmarkId: id });
+      continue;
+    }
+    const book = books.get(l.bookHash);
+    const tombstone = (pushDelete: boolean): Action => ({
+      kind: "tombstone",
+      bookmarkId: id,
+      bookHash: l.bookHash,
+      pushDelete,
+    });
+
+    if (b.state !== "unarchived") {
+      if (book && !book.deletedAt) bookActions.push(tombstone(true));
+      else if (book && !l.tombstoned) bookActions.push(tombstone(false));
+      continue;
+    }
+    if (!book) {
+      if (b.contentKey) bookActions.push({ kind: "upload", bookmarkId: id });
+      continue;
+    }
+    if (book.deletedAt) {
+      if (l.tombstoned) {
+        const status =
+          book.readingStatus === "finished" ? "unread" : (book.readingStatus ?? "unread");
+        bookActions.push({
+          kind: "resurrect",
+          bookmarkId: id,
+          bookHash: l.bookHash,
+          readingStatus: status,
+        });
+      } else {
+        bookActions.push(
+          { kind: "archive", bookmarkId: id, reason: "deleted-in-readest" },
+          tombstone(false),
+        );
+      }
+      continue;
+    }
+    if (book.readingStatus === "finished") {
+      bookActions.push({ kind: "archive", bookmarkId: id, reason: "finished" }, tombstone(true));
+      continue;
+    }
+    const recrawled = b.contentKey !== null && b.contentKey !== l.contentKey;
+    const highlighted = liveNotesByHash.has(l.bookHash) || bookmarksWithHighlights.has(id);
+    if (recrawled && !highlighted)
+      bookActions.push({ kind: "replace", bookmarkId: id, oldHash: l.bookHash });
+  }
+
+  return [...highlightActions, ...bookActions];
+}
