@@ -1,0 +1,78 @@
+# Readest: what the bridge relies on
+
+Verified against readest/readest `v0.12.26` (`cefdc9edd`). App paths are relative to
+`apps/readest-app/src/`. `<API>` is `<READEST_URL>/api`.
+
+## Auth
+
+GoTrue password grant: `POST <auth base>/auth/v1/token?grant_type=password` with
+`{"email","password"}` returns `access_token` (1 h), `refresh_token`. Every API call sends
+`Authorization: Bearer <access_token>`. An expired token gets **403**
+`{"error":"Not authenticated"}` from `/api/sync`, not 401. Hosted Supabase also needs an
+`apikey: <anon key>` header on auth calls.
+
+## Book fingerprint
+
+`hash` = partial MD5 over 1 KiB windows (`utils/md5.ts:12` `partialMD5Ranges`, `:26`
+`partialMD5`). Ported verbatim in `src/fingerprint.ts`; the unit test pins it to values
+produced by upstream's own function.
+
+## Uploading a book
+
+1. `POST <API>/storage/upload` `{fileName: "Readest/Books/<hash>/<hash>.html", fileSize,
+   bookHash: <hash>}` returns `{uploadUrl, fileKey}`. `fileSize` must be non-zero.
+2. `PUT uploadUrl` with the bytes and `Content-Length`; any 2xx is success.
+3. Push the book row (below) with `uploadedAt` set.
+
+The native apps name their own uploads `<safe title>.<ext>`; the server's download
+fallback accepts the `<hash>.<ext>` key the bridge uses.
+
+## `/api/sync`
+
+- Pull: `GET <API>/sync?since=<ms>&type=<books|notes|configs|>&book=<hash|>&meta_hash=`
+  returns `{books, notes, configs, ...}` as DB rows (snake_case).
+- Push: `POST <API>/sync` `{books: [], notes: [], configs: []}` with camelCase records
+  (`utils/transform.ts:79` books, `:206` notes). The server stamps `updated_at` itself.
+
+Book record the bridge pushes:
+
+| Field | Value |
+|---|---|
+| `hash`, `format` | fingerprint, `"HTML"` (`libs/document.ts:177`) |
+| `title`, `sourceTitle`, `author` | article title, title, author or `""` |
+| `groupName`, `groupId`, `groupUpdatedAt` | folder name, `md5(groupName).slice(0,7)` (`app/library/utils/libraryUtils.ts:190-199`), now |
+| `metadata`, `metadataUpdatedAt` | object; stored as a JSON string. Carries `karakeepId` |
+| `readingStatus` | `unread` on upload; the app sets `reading`/`finished` |
+| `createdAt`, `updatedAt`, `uploadedAt` | ms |
+| `deletedAt` | ms to tombstone; `null` with a newer `updatedAt` resurrects |
+
+Checked: after the web app opened the book, moved through it and pushed progress, the
+row's `metadata.karakeepId` was intact. `refreshBookMetadata` (`services/bookService.ts:1339`)
+and a re-import do replace `metadata`, so the state DB, not `metadata`, is the source of
+truth for the bookmark link.
+
+## Rendering HTML books
+
+`utils/html.ts:38` `makeHtmlBook`: DOMParser, then Readability (`:60`), then
+`sanitizeHtml`. Title comes from Readability or `<title>`; author is always `''` (`:74`).
+The sanitizer forbids `script, style, iframe, object, embed, form, input` and the
+`srcset` attribute (`utils/sanitize.ts:137-138`): video embeds vanish silently, `<img src>`
+survives, `data:` URIs pass.
+
+## Notes (highlights)
+
+A highlight made in the app arrives on pull as a `notes` row:
+
+| Field | Example |
+|---|---|
+| `id` | short random id |
+| `book_hash`, `meta_hash` | the book |
+| `type`, `style`, `color` | `annotation`, `highlight`, `yellow` |
+| `text` | the selected text, as rendered (after Readability) |
+| `note` | the user's note, `""` if none |
+| `cfi` | `epubcfi(/6/2!/4/8,/1:0,/1:56)` |
+| `xpointer0`, `xpointer1` | `/body/DocFragment[1]/body/p[4]/text().0` |
+| `deleted_at` | set when the user removes it |
+
+The bridge locates `text` in Karakeep's text and uses the paragraph index in
+`xpointer0` only to break ties between repeated quotes.

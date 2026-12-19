@@ -1,0 +1,60 @@
+# Karakeep: what the bridge relies on
+
+Verified against karakeep-app/karakeep `27bf814` (server version 0.36.0). Paths are
+relative to that repo. REST base is `<KARAKEEP_URL>/api/v1`, auth is
+`Authorization: Bearer <API key>`.
+
+## Calls
+
+| Call | Use |
+|---|---|
+| `GET /bookmarks?archived=false&includeContent=true&limit=&cursor=` | the reading list; page with `nextCursor` until `null` |
+| `GET /bookmarks/{id}?includeContent=true` | one bookmark with its article HTML |
+| `PATCH /bookmarks/{id}` `{"archived": true\|false}` | archive (never `DELETE`) |
+| `GET /bookmarks/{id}/highlights` | highlights on one bookmark |
+| `POST /highlights` | create a highlight (body below) |
+| `DELETE /highlights/{id}` | only for highlights the bridge created |
+| `GET /assets/{id}` | binary asset; fallback when article HTML is not inline |
+
+Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :1017,
+`/bookmarks/{bookmarkId}` :1491, `/bookmarks/{bookmarkId}/highlights` :2337,
+`/highlights` :3618).
+
+## Article content
+
+- `content.type == "link"` bookmarks carry `content.htmlContent`: a **body-only fragment**
+  (`<div><p>…`), no `<title>`. Title is `content.title` (or the bookmark's own `title`
+  when the user renamed it), author `content.author`.
+- Long articles are also stored as an asset of type `linkHtmlContent`; with
+  `includeContent=true` both the single and the list endpoint still returned the HTML
+  inline in every case checked. If `htmlContent` is empty while a `linkHtmlContent` asset
+  exists, fetch the asset. A link with neither (failed crawl) is skipped.
+- `<img>` tags carry both `src` and `srcset`.
+
+## Highlight offsets
+
+A highlight is `{bookmarkId, startOffset, endOffset, color, text, prefix, suffix, note}`
+(`packages/shared/types/highlights.ts`). `color` is one of yellow, red, green, blue.
+
+- Offsets are zero-based UTF-16 indexes, end exclusive, into the **concatenation of
+  every text node** of `htmlContent` parsed into a container element
+  (`packages/shared-react/components/BookmarkHtmlHighlighter.tsx:720` `getFullText`,
+  `:740` `getTextOffset`). Whitespace-only text nodes between tags count.
+- `prefix` / `suffix` are the 32 characters either side of the range
+  (`packages/shared/utils/highlight-anchoring.ts:15`, `getHighlightContext`). Karakeep
+  re-anchors highlights with them when offsets drift (`:150` `resolveHighlightRange`),
+  so the bridge sends them too.
+- Checked: parsing a real article with a DOM library and concatenating text nodes
+  reproduced the stored `text` at the stored offsets for every one of 19 highlights.
+
+## Webhooks
+
+- Events: `created`, `edited`, `crawled`, `ai tagged`, `deleted`
+  (`packages/shared/types/webhooks.ts:6`). Archiving goes through `updateBookmark`
+  (`packages/trpc/routers/bookmarks.ts:580`), which fires `edited`.
+- Delivery: `POST` JSON `{jobId, bookmarkId, userId, url, type, operation}`, with
+  `Authorization: Bearer <token>` when the webhook has a token
+  (`apps/workers/workers/webhookWorker.ts:142-146`).
+- Karakeep refuses to call loopback, private, link-local and carrier-grade NAT
+  addresses (`apps/workers/network.ts:16`) unless the target hostname is listed in
+  `CRAWLER_ALLOWED_INTERNAL_HOSTNAMES` (`packages/shared/config.ts:344`).
