@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "js-md5": "^0.8.3",
-    "linkedom": "^0.18.12"
+    "linkedom": "^0.18.12",
+    "opentype.js": "1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.0",
