@@ -14,6 +14,7 @@ export interface KarakeepBookmark {
     publisher?: string | null;
     htmlContent?: string | null;
   };
+  tags?: Array<{ id: string; name: string; attachedBy: "ai" | "human" }>;
   /** `size` is in bytes, as Karakeep stored the asset. */
   assets?: Array<{ id: string; assetType: string; size?: number }>;
 }

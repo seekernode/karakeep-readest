@@ -11,6 +11,10 @@ describe("settings", () => {
       covers: true,
       webhook: true,
       folders: "two-way",
+      tags: "one-way",
+      tagsHuman: true,
+      tagsAi: true,
+      tagsLists: true,
     });
   });
 

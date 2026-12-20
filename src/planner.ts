@@ -6,6 +6,7 @@
  */
 
 import { inTree } from "./folders";
+import { mergeTags, sameTags } from "./tags";
 
 export type ReadingStatus = "unread" | "reading" | "finished" | "abandoned";
 
@@ -18,6 +19,8 @@ export interface KBookmark {
   coverKey?: string | null;
   /** The folder the book belongs in (see folders.ts); absent when not known this pass. */
   folder?: string;
+  /** The tags the bridge wants on the book (see tags.ts); absent when not known this pass. */
+  tags?: string[];
 }
 
 export interface RBook {
@@ -25,6 +28,7 @@ export interface RBook {
   readingStatus: ReadingStatus | null;
   deletedAt: number | null;
   groupName?: string | null;
+  tags?: string[] | null;
 }
 
 export interface RNote {
@@ -50,6 +54,8 @@ export interface BookLink {
   coverKey?: string | null;
   /** The folder the bridge last filed the book in; null for books from before folders, which went to the root. */
   folder?: string | null;
+  /** The tags the bridge last wrote on the book; null when it never has. */
+  tags?: string[] | null;
 }
 
 /** A Karakeep highlight the bridge created from a Readest note. */
@@ -75,6 +81,7 @@ export interface PlanInput {
 }
 
 export type FolderMode = "off" | "one-way" | "two-way";
+export type TagMode = "off" | "one-way";
 
 /** The settings the planner reads; each one gates its own actions only. */
 export interface Modules {
@@ -83,6 +90,7 @@ export interface Modules {
   highlightsToKarakeep: boolean;
   covers: boolean;
   folders: FolderMode;
+  tags: TagMode;
 }
 
 const ALL_ON: Modules = {
@@ -91,6 +99,7 @@ const ALL_ON: Modules = {
   highlightsToKarakeep: true,
   covers: true,
   folders: "two-way",
+  tags: "one-way",
 };
 
 export type Action =
@@ -117,7 +126,19 @@ export type Action =
       conflict?: string;
     }
   /** Two-way: the reader moved the book to `groupName`; mirror it onto the bookmark's lists. */
-  | { kind: "list-move"; bookmarkId: string; bookHash: string; groupName: string };
+  | { kind: "list-move"; bookmarkId: string; bookHash: string; groupName: string }
+  /**
+   * The book's tags become `tags`, and the bridge records `mirrored` as the
+   * set it wrote. `push: false` when the book already has them.
+   */
+  | {
+      kind: "tags";
+      bookmarkId: string;
+      bookHash: string;
+      tags: string[];
+      mirrored: string[];
+      push: boolean;
+    };
 
 const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
 
@@ -163,6 +184,7 @@ export function plan(s: PlanInput): Action[] {
   const bookActions: Action[] = [];
   const coverActions: Action[] = [];
   const folderActions: Action[] = [];
+  const tagActions: Action[] = [];
   const ids = [...new Set([...bookmarks.keys(), ...links.keys()])].sort();
   for (const id of ids) {
     const b = bookmarks.get(id);
@@ -235,9 +257,24 @@ export function plan(s: PlanInput): Action[] {
       });
       if (f) folderActions.push({ bookmarkId: id, bookHash: l.bookHash, ...f });
     }
+    if (m.tags !== "off" && b.tags !== undefined) {
+      const current = book.tags ?? [];
+      const tags = mergeTags(current, l.tags ?? [], b.tags);
+      const push = !sameTags(tags, current);
+      const recorded = l.tags != null && l.tags.join("\n") === b.tags.join("\n");
+      if (push || !recorded)
+        tagActions.push({
+          kind: "tags",
+          bookmarkId: id,
+          bookHash: l.bookHash,
+          tags,
+          mirrored: b.tags,
+          push,
+        });
+    }
   }
 
-  return [...highlightActions, ...bookActions, ...coverActions, ...folderActions];
+  return [...highlightActions, ...bookActions, ...coverActions, ...folderActions, ...tagActions];
 }
 
 /**

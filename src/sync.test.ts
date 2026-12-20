@@ -99,6 +99,15 @@ class FakeKarakeep implements Karakeep {
     ];
     this.assets.set(assetId, bytes);
   }
+  /** Attaches a tag, as a person or Karakeep's AI would. */
+  tag(bookmarkId: string, name: string, attachedBy: "ai" | "human" = "human") {
+    const b = this.bookmarks.get(bookmarkId) as KarakeepBookmark;
+    b.tags = [...(b.tags ?? []), { id: `t-${name}`, name, attachedBy }];
+  }
+  untag(bookmarkId: string, name: string) {
+    const b = this.bookmarks.get(bookmarkId) as KarakeepBookmark;
+    b.tags = (b.tags ?? []).filter((t) => t.name !== name);
+  }
   async setArchived(id: string, archived: boolean) {
     if (this.failArchive) throw new Error("karakeep unavailable");
     const b = this.bookmarks.get(id);
@@ -476,10 +485,15 @@ describe("rebuild", () => {
 
     state.resetLinks();
     await rebuild(deps);
-    expect(state.links().sort((x, y) => x.bookmarkId.localeCompare(y.bookmarkId))).toEqual(
-      before.links.sort((x, y) => x.bookmarkId.localeCompare(y.bookmarkId)),
-    );
+    // Which tags the bridge wrote is not recoverable; the next pass records them again.
+    const noTags = (ls: ReturnType<typeof state.links>) =>
+      ls
+        .map((l) => ({ ...l, tags: null }))
+        .sort((x, y) => x.bookmarkId.localeCompare(y.bookmarkId));
+    expect(noTags(state.links())).toEqual(noTags(before.links));
     expect(state.highlights()).toEqual(before.highlights);
+    const next = (await sync()).planned;
+    expect(next.every((a) => a.kind === "tags" && !a.push)).toBe(true);
     expect((await sync()).planned).toEqual([]);
   });
 });
@@ -588,7 +602,8 @@ describe("sync: folders", () => {
 
     (k.lists.get("c") as KList).name = "Food";
     const moved = await sync();
-    expect(moved.planned.map((a) => a.kind)).toEqual(["folder"]);
+    expect(moved.planned.map((a) => a.kind)).toEqual(["folder", "tags"]);
+    expect(bookOf("a").tags).toEqual(["list:Food"]);
     expect(folderOf("a")).toBe("Karakeep/Food");
 
     expect(hashOf("a")).toBe(hash);
@@ -651,7 +666,7 @@ describe("sync: folders", () => {
     ]);
     bookOf("a").groupName = "Novels";
     k.addToList("t", "a");
-    expect((await sync()).planned).toEqual([]);
+    expect((await sync()).planned.map((a) => a.kind)).toEqual(["tags"]);
     expect(folderOf("a")).toBe("Novels");
     expect(r.books.get("other")?.updatedAt).toBe(1);
   });
@@ -806,9 +821,162 @@ describe("sync: folders", () => {
     await sync();
     k.addToList("t", "a");
     const before = state.listChoices();
+    const links = state.links();
     const dry = await sync({ dryRun: true });
-    expect(dry.planned.map((a) => a.kind)).toEqual(["folder"]);
+    expect(dry.planned.map((a) => a.kind)).toEqual(["folder", "tags"]);
     expect(state.listChoices()).toEqual(before);
+    expect(state.links()).toEqual(links);
     expect(folderOf("a")).toBe("Karakeep");
+  });
+});
+
+describe("sync: tags", () => {
+  beforeEach(() => {
+    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+  });
+
+  const tagsOf = (id: string) => bookOf(id).tags ?? [];
+
+  test("a new book carries its human, AI and list tags", async () => {
+    k.addList("t", "Tech");
+    k.addList("r", "Rust", { parentId: "t" });
+    k.add("a");
+    k.tag("a", "systems");
+    k.tag("a", "programming", "ai");
+    k.addToList("r", "a");
+    k.addToList("t", "a");
+    await sync();
+    expect(tagsOf("a")).toEqual(["list:Tech", "list:Tech/Rust", "programming", "systems"]);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("tag changes in Karakeep follow, and the reader's own tags and everything else stay", async () => {
+    k.add("a");
+    k.tag("a", "old");
+    await sync();
+    const hash = hashOf("a");
+    r.addNote("n1", hash, "The closing paragraph");
+    Object.assign(bookOf("a"), {
+      progress: [3, 10],
+      readingStatus: "reading",
+      tags: ["old", "mine"],
+    });
+    await sync();
+    const files = [...r.files.keys()];
+
+    k.untag("a", "old");
+    k.tag("a", "new");
+    const report = await sync();
+    expect(report.planned.map((a) => a.kind)).toEqual(["tags"]);
+    expect(tagsOf("a")).toEqual(["mine", "new"]);
+    expect(bookOf("a").metadataUpdatedAt).toBeGreaterThan(0);
+    expect(hashOf("a")).toBe(hash);
+    expect(bookOf("a")).toMatchObject({ progress: [3, 10], readingStatus: "reading" });
+    expect(r.notes.get("n1")?.deletedAt).toBeNull();
+    expect([...r.files.keys()]).toEqual(files);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("books from before tags gain them without losing the reader's own", async () => {
+    state.setSetting("tags", "off", 1);
+    k.add("a");
+    k.tag("a", "k");
+    await sync();
+    bookOf("a").tags = ["mine"];
+    state.unsetSetting("tags");
+    await sync();
+    expect(tagsOf("a")).toEqual(["mine", "k"]);
+  });
+
+  test("a re-crawled book keeps the reader's tags and gets Karakeep's", async () => {
+    k.add("a");
+    k.tag("a", "k");
+    await sync();
+    bookOf("a").tags = ["k", "mine"];
+    (k.bookmarks.get("a") as KarakeepBookmark).content.htmlContent = `${ARTICLE}<p>More.</p>`;
+    expect((await sync()).planned.map((a) => a.kind)).toEqual(["replace"]);
+    expect(tagsOf("a")).toEqual(["k", "mine"]);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("tags off: nothing is written, and books keep the tags they have", async () => {
+    k.add("a");
+    k.tag("a", "k");
+    await sync();
+    state.setSetting("tags", "off", 1);
+    k.tag("a", "later");
+    expect((await sync()).planned).toEqual([]);
+    expect(tagsOf("a")).toEqual(["k"]);
+  });
+
+  test("tags_ai off removes only the AI tags the bridge wrote", async () => {
+    k.add("a");
+    k.tag("a", "human-pick");
+    k.tag("a", "ai-pick", "ai");
+    await sync();
+    bookOf("a").tags = [...tagsOf("a"), "mine"];
+    state.setSetting("tags_ai", "off", 1);
+    await sync();
+    expect(tagsOf("a")).toEqual(["human-pick", "mine"]);
+  });
+
+  test("tags_human off mirrors only AI tags", async () => {
+    state.setSetting("tags_human", "off", 1);
+    k.add("a");
+    k.tag("a", "human-pick");
+    k.tag("a", "ai-pick", "ai");
+    await sync();
+    expect(tagsOf("a")).toEqual(["ai-pick"]);
+  });
+
+  test("tags_lists off: no list tags, and with folders off the lists are not read", async () => {
+    state.setSetting("tags_lists", "off", 1);
+    state.setSetting("folders", "off", 1);
+    k.failLists = true;
+    k.addList("t", "Tech");
+    k.add("a");
+    k.tag("a", "k");
+    const report = await sync();
+    expect(report.failed).toEqual([]);
+    expect(tagsOf("a")).toEqual(["k"]);
+  });
+
+  test("list tags with folders off still read the lists", async () => {
+    state.setSetting("folders", "off", 1);
+    k.addList("t", "Tech");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    expect(bookOf("a").groupName).toBe("Karakeep");
+    expect(tagsOf("a")).toEqual(["list:Tech"]);
+  });
+
+  test("unreadable lists hold every tag change, so list tags are never dropped", async () => {
+    k.addList("t", "Tech");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    k.failLists = true;
+    k.tag("a", "k");
+    expect((await sync()).planned).toEqual([]);
+    expect(tagsOf("a")).toEqual(["list:Tech"]);
+    k.failLists = false;
+    await sync();
+    expect(tagsOf("a")).toEqual(["list:Tech", "k"]);
+  });
+
+  test("two-way: a reader's folder move updates the list tags in the same pass", async () => {
+    k.addList("t", "Tech");
+    k.addList("c", "Cooking");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    bookOf("a").groupName = "Karakeep/Cooking";
+    await sync();
+    expect(tagsOf("a")).toEqual(["list:Cooking"]);
+    bookOf("a").groupName = "Karakeep/Cooking/Bread";
+    await sync();
+    expect(tagsOf("a")).toEqual(["list:Cooking/Bread"]);
+    expect((await sync()).planned).toEqual([]);
   });
 });

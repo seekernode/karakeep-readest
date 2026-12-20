@@ -106,7 +106,10 @@ function status(state: State): void {
     `highlights sent to Karakeep: ${state.highlights().length}`,
   ];
   const r = resolveSettings(process.env, state.storedSettings());
-  const off = SETTING_NAMES.filter((n) => r.settings[SPECS[n].field] === false);
+  const off = SETTING_NAMES.filter((n) => {
+    const v = r.settings[SPECS[n].field];
+    return v === false || v === "off";
+  });
   out.push(`modules off: ${off.length ? off.join(", ") : "none"}`);
   out.push(`folders: ${r.settings.folders}`);
   for (const i of r.invalid)

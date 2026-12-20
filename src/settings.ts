@@ -6,7 +6,7 @@
  * no restart.
  */
 
-import type { FolderMode } from "./planner";
+import type { FolderMode, TagMode } from "./planner";
 
 export interface Settings {
   /** Unarchived Karakeep articles become books, and leave when archived there. */
@@ -21,6 +21,14 @@ export interface Settings {
   webhook: boolean;
   /** Karakeep lists as Readest folders: off, Karakeep to Readest only, or both ways. */
   folders: FolderMode;
+  /** Karakeep tags as Readest book tags: off, or Karakeep to Readest. */
+  tags: TagMode;
+  /** Tags a person attached in Karakeep are mirrored. */
+  tagsHuman: boolean;
+  /** Tags Karakeep's AI attached are mirrored. */
+  tagsAi: boolean;
+  /** Every list a bookmark is in becomes a `list:<path>` tag. */
+  tagsLists: boolean;
 }
 
 export type SettingName = keyof typeof SPECS;
@@ -46,6 +54,14 @@ function folderMode(raw: string): FolderMode {
   const v = raw.trim().toLowerCase();
   if ((FOLDER_MODES as readonly string[]).includes(v)) return v as FolderMode;
   throw new Error(`expected ${FOLDER_MODES.join(", ")}, got '${raw}'`);
+}
+
+const TAG_MODES: readonly TagMode[] = ["off", "one-way"];
+
+function tagMode(raw: string): TagMode {
+  const v = raw.trim().toLowerCase();
+  if ((TAG_MODES as readonly string[]).includes(v)) return v as TagMode;
+  throw new Error(`expected ${TAG_MODES.join(", ")}, got '${raw}'`);
 }
 
 const spec = <K extends keyof Settings>(s: Spec<K>) => s;
@@ -87,6 +103,30 @@ export const SPECS = {
     default: "two-way" as FolderMode,
     parse: folderMode,
     help: "Karakeep lists as Readest folders: off, one-way or two-way",
+  }),
+  tags: spec({
+    field: "tags",
+    default: "one-way" as TagMode,
+    parse: tagMode,
+    help: "Karakeep tags as Readest book tags: off or one-way",
+  }),
+  tags_human: spec({
+    field: "tagsHuman",
+    default: true,
+    parse: bool,
+    help: "mirror tags a person attached in Karakeep",
+  }),
+  tags_ai: spec({
+    field: "tagsAi",
+    default: true,
+    parse: bool,
+    help: "mirror tags Karakeep's AI attached",
+  }),
+  tags_lists: spec({
+    field: "tagsLists",
+    default: true,
+    parse: bool,
+    help: "tag each book list:<path> for every Karakeep list it is in",
   }),
 } as const;
 

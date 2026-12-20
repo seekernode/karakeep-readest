@@ -114,6 +114,9 @@ export class State {
     if (!cols.includes("list_id")) this.db.exec("ALTER TABLE links ADD COLUMN list_id TEXT");
     if (!cols.includes("known_lists"))
       this.db.exec("ALTER TABLE links ADD COLUMN known_lists TEXT");
+    // Added with tags: NULL means the bridge never wrote tags on the book, so
+    // the first pass only adds and removes nothing.
+    if (!cols.includes("tags")) this.db.exec("ALTER TABLE links ADD COLUMN tags TEXT");
   }
 
   close(): void {
@@ -135,9 +138,12 @@ export class State {
           tombstoned: number;
           cover_key: string | null;
           folder: string | null;
+          tags: string | null;
         },
         []
-      >("SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder FROM links")
+      >(
+        "SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder, tags FROM links",
+      )
       .all()
       .map((r) => ({
         bookmarkId: r.bookmark_id,
@@ -146,17 +152,18 @@ export class State {
         tombstoned: r.tombstoned === 1,
         coverKey: r.cover_key,
         folder: r.folder,
+        tags: r.tags === null ? null : (JSON.parse(r.tags) as string[]),
       }));
   }
 
   putLink(l: BookLink, now: number): void {
     this.db
       .query(
-        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key, folder)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key, folder, tags)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (bookmark_id) DO UPDATE SET
            book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6,
-           folder = ?7`,
+           folder = ?7, tags = ?8`,
       )
       .run(
         l.bookmarkId,
@@ -166,7 +173,14 @@ export class State {
         now,
         l.coverKey ?? null,
         l.folder ?? null,
+        l.tags == null ? null : JSON.stringify(l.tags),
       );
+  }
+
+  setTags(bookmarkId: string, tags: string[], now: number): void {
+    this.db
+      .query("UPDATE links SET tags = ?2, updated_at = ?3 WHERE bookmark_id = ?1")
+      .run(bookmarkId, JSON.stringify(tags), now);
   }
 
   setFolder(bookmarkId: string, folder: string, now: number): void {

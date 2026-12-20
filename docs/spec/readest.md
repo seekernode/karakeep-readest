@@ -72,6 +72,12 @@ Book record the bridge pushes:
 | `createdAt`, `updatedAt`, `uploadedAt` | ms |
 | `deletedAt` | ms to tombstone; `null` with a newer `updatedAt` resurrects |
 | `coverHash`, `coverUpdatedAt` | `partialMD5` of the uploaded cover, now (see Covers) |
+| `tags` | string array: the reader's tags plus the bridge's; a tag change also stamps `metadataUpdatedAt` |
+
+- `tags` belongs to the metadata group with `title`, `author` and `metadata`, which the
+  apps merge on its own `metadataUpdatedAt` clock rather than the row's `updatedAt`
+  (`types/book.ts:185`, `app/library/hooks/useBooksSync.ts:276-286`). The library
+  compares tags trimmed (`app/library/utils/libraryUtils.ts:271`).
 
 Checked: after the web app opened the book, moved through it and pushed progress, the
 row's `metadata.karakeepId` was intact. `refreshBookMetadata` (`services/bookService.ts:1339`)

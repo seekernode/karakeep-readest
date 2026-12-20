@@ -52,6 +52,7 @@ test("a database from before covers and folders keeps its links and gains empty 
         tombstoned: false,
         coverKey: null,
         folder: null,
+        tags: null,
       },
     ]);
     expect(s.listChoices().size).toBe(0);

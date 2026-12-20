@@ -17,6 +17,7 @@ import type { Readest, ReadestBook } from "./readest";
 import { errorMessage } from "./redact";
 import { DEFAULT_SETTINGS, type Settings } from "./settings";
 import type { State } from "./state";
+import { mergeTags, mirroredTags, sameTags } from "./tags";
 
 export interface SyncDeps {
   karakeep: Karakeep;
@@ -61,6 +62,8 @@ function actionKey(a: Action): string {
     case "folder":
     case "list-move":
       return `folder:${a.bookmarkId}`;
+    case "tags":
+      return `tags:${a.bookmarkId}`;
     default:
       return bookmarkKey(a.bookmarkId);
   }
@@ -83,6 +86,8 @@ export function describe(a: Action): string {
     }
     case "list-move":
       return `move ${a.bookmarkId} in Karakeep to the list of ${a.groupName}`;
+    case "tags":
+      return `${a.push ? "tag" : "record tags of"} ${a.bookmarkId}: ${a.tags.join(", ") || "(none)"}`;
     default:
       return `${a.kind} ${a.bookmarkId}`;
   }
@@ -129,11 +134,22 @@ export async function runSync(
     );
   }
 
+  const wantLists = settings.folders !== "off" || (settings.tags !== "off" && settings.tagsLists);
+  const lists = wantLists ? await readLists(deps) : null;
   const filing =
-    settings.folders === "off" ? null : await folderFiling(deps, kbookmarks, state.listChoices());
+    settings.folders === "off" || !lists
+      ? null
+      : fileBookmarks(deps.groupName, lists, kbookmarks, state.listChoices());
+  // Tags wait for a pass that can read the lists, or list tags would be dropped.
+  const tags =
+    settings.tags === "off" || (settings.tagsLists && !lists)
+      ? null
+      : desiredTags(deps.groupName, settings, lists, kbookmarks, cache);
   for (const kb of kbookmarks) {
     const f = filing?.folder.get(kb.id);
     if (f !== undefined) kb.folder = f;
+    const t = tags?.get(kb.id);
+    if (t !== undefined) kb.tags = t;
   }
 
   const planned = plan({
@@ -143,6 +159,7 @@ export async function runSync(
       readingStatus: b.readingStatus ?? null,
       deletedAt: b.deletedAt ?? null,
       groupName: b.groupName ?? null,
+      tags: b.tags ?? null,
     })),
     notes,
     links,
@@ -179,7 +196,17 @@ export async function runSync(
 
   const booksByHash = new Map(books.map((b) => [b.hash, b]));
   const texts = new Map<string, string>();
-  const ctx: Ctx = { deps, settings, cache, booksByHash, texts, filing };
+  const ctx: Ctx = {
+    deps,
+    settings,
+    cache,
+    booksByHash,
+    texts,
+    filing,
+    lists,
+    tags,
+    retagged: new Set(),
+  };
   // An archive that failed must not be followed by its tombstone: the book
   // would vanish from Readest while the bookmark stays unarchived, and the
   // next pass would bring it back as unread.
@@ -221,38 +248,79 @@ interface Filing {
   lists: KList[];
 }
 
-/**
- * Reads Karakeep's lists and files every unarchived bookmark under one of
- * them. Returns null when the lists cannot be read, so this pass leaves every
- * book where it is and new books go to the root folder.
- */
-async function folderFiling(
-  deps: SyncDeps,
-  kbookmarks: KBookmark[],
-  prev: Map<string, ListChoice>,
-): Promise<Filing | null> {
+interface ListData {
+  lists: KList[];
+  /** Folder path of every manual list. */
+  folders: Map<string, string>;
+  /** Bookmark id to the manual lists it is in. */
+  member: Map<string, string[]>;
+}
+
+/** Every Karakeep list and its members; null when they cannot be read this pass. */
+async function readLists(deps: SyncDeps): Promise<ListData | null> {
   const { karakeep, groupName: root, log } = deps;
-  let folders: Map<string, string>;
-  let lists: KList[];
   const member = new Map<string, string[]>();
   try {
-    lists = await karakeep.listLists();
-    folders = listFolders(lists, root);
+    const lists = await karakeep.listLists();
+    const folders = listFolders(lists, root);
     for (const listId of folders.keys())
       for (const id of await karakeep.listBookmarkIds(listId))
         member.set(id, [...(member.get(id) ?? []), listId]);
+    return { lists, folders, member };
   } catch (e) {
-    log(`folders: could not read Karakeep lists, no book moves this pass: ${errorMessage(e)}`);
+    log(
+      `could not read Karakeep lists, no folder moves or tag changes this pass: ${errorMessage(e)}`,
+    );
     return null;
   }
-  const out: Filing = { folder: new Map(), choice: new Map(), lists };
+}
+
+/** Files every unarchived bookmark under one of its lists (see folders.ts `chooseList`). */
+function fileBookmarks(
+  root: string,
+  data: ListData,
+  kbookmarks: KBookmark[],
+  prev: Map<string, ListChoice>,
+): Filing {
+  const out: Filing = { folder: new Map(), choice: new Map(), lists: data.lists };
   for (const kb of kbookmarks) {
     if (kb.state !== "unarchived") continue;
-    const c = chooseList(member.get(kb.id) ?? [], prev.get(kb.id) ?? null, folders);
+    const c = chooseList(data.member.get(kb.id) ?? [], prev.get(kb.id) ?? null, data.folders);
     out.choice.set(kb.id, c);
-    out.folder.set(kb.id, c.listId ? (folders.get(c.listId) as string) : root);
+    out.folder.set(kb.id, c.listId ? (data.folders.get(c.listId) as string) : root);
   }
   return out;
+}
+
+/** The tags each unarchived bookmark's book should carry from Karakeep. */
+function desiredTags(
+  root: string,
+  settings: Settings,
+  data: ListData | null,
+  kbookmarks: KBookmark[],
+  cache: Map<string, KarakeepBookmark | null>,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const kb of kbookmarks) {
+    const b = cache.get(kb.id);
+    if (kb.state === "unarchived" && b) out.set(kb.id, tagsFor(root, settings, data, b));
+  }
+  return out;
+}
+
+function tagsFor(
+  root: string,
+  settings: Settings,
+  data: ListData | null,
+  b: KarakeepBookmark,
+): string[] {
+  const kinds = { human: settings.tagsHuman, ai: settings.tagsAi, lists: settings.tagsLists };
+  const paths: string[] = [];
+  for (const listId of data?.member.get(b.id) ?? []) {
+    const path = data?.folders.get(listId);
+    if (path) paths.push(path.slice(root.length + 1));
+  }
+  return mirroredTags(b.tags ?? [], paths, kinds);
 }
 
 interface Ctx {
@@ -262,6 +330,11 @@ interface Ctx {
   booksByHash: Map<string, ReadestBook>;
   texts: Map<string, string>;
   filing: Filing | null;
+  lists: ListData | null;
+  /** Tags each bookmark's book should carry; null when tags are off or unknown this pass. */
+  tags: Map<string, string[]> | null;
+  /** Bookmarks re-tagged after a list move this pass; their planned tag action is stale. */
+  retagged: Set<string>;
 }
 
 async function apply(ctx: Ctx, a: Action): Promise<void> {
@@ -320,7 +393,13 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
       state.setFolder(a.bookmarkId, a.groupName, now());
       return;
     case "list-move":
-      await moveInKarakeep(ctx, a.bookmarkId, a.groupName);
+      await moveInKarakeep(ctx, a.bookmarkId, a.bookHash, a.groupName);
+      return;
+    case "tags":
+      if (ctx.retagged.has(a.bookmarkId)) return;
+      // Tags sync on the metadata clock; the hash, file, notes and progress stay.
+      if (a.push) await pushBook(ctx, a.bookHash, { tags: a.tags, metadataUpdatedAt: now() });
+      state.setTags(a.bookmarkId, a.mirrored, now());
       return;
   }
 }
@@ -332,7 +411,12 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
  * alone, and no list is ever deleted. The add comes first, so a failure part
  * way leaves the bookmark in both lists rather than in neither.
  */
-async function moveInKarakeep(ctx: Ctx, bookmarkId: string, groupName: string): Promise<void> {
+async function moveInKarakeep(
+  ctx: Ctx,
+  bookmarkId: string,
+  bookHash: string,
+  groupName: string,
+): Promise<void> {
   const { karakeep, state, now, groupName: root } = ctx.deps;
   const filing = ctx.filing;
   if (!filing) throw new Error("folders are not loaded this pass");
@@ -359,6 +443,32 @@ async function moveInKarakeep(ctx: Ctx, bookmarkId: string, groupName: string): 
   if (target) known.add(target);
   filing.choice.set(bookmarkId, { listId: target, known: [...known].sort() });
   state.setFolder(bookmarkId, groupName, now());
+  if (ctx.lists) {
+    const member = new Set(ctx.lists.member.get(bookmarkId) ?? []);
+    if (from) member.delete(from);
+    if (target) {
+      member.add(target);
+      if (!ctx.lists.folders.has(target)) ctx.lists.folders.set(target, groupName);
+    }
+    ctx.lists.member.set(bookmarkId, [...member]);
+  }
+  await retag(ctx, bookmarkId, bookHash);
+}
+
+/** Re-mirrors a bookmark's tags after its lists changed, so its list tags follow in the same pass. */
+async function retag(ctx: Ctx, bookmarkId: string, bookHash: string): Promise<void> {
+  const { state, now, groupName: root } = ctx.deps;
+  const b = ctx.cache.get(bookmarkId);
+  const book = ctx.booksByHash.get(bookHash);
+  if (!ctx.tags || !b || !book) return;
+  const mirrored = tagsFor(root, ctx.settings, ctx.lists, b);
+  const prev = state.links().find((l) => l.bookmarkId === bookmarkId)?.tags ?? [];
+  const next = mergeTags(book.tags ?? [], prev, mirrored);
+  if (!sameTags(next, book.tags ?? []))
+    await pushBook(ctx, bookHash, { tags: next, metadataUpdatedAt: now() });
+  state.setTags(bookmarkId, mirrored, now());
+  ctx.tags.set(bookmarkId, mirrored);
+  ctx.retagged.add(bookmarkId);
 }
 
 /**
@@ -403,7 +513,8 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
   const b = await bookmark(ctx, bookmarkId);
   // A replaced book the reader has moved stays where they put it; its link
   // keeps the folder the bridge filed, so the planner still sees the move.
-  const filed = oldHash ? state.links().find((l) => l.bookmarkId === b.id)?.folder : undefined;
+  const prevLink = oldHash ? state.links().find((l) => l.bookmarkId === b.id) : undefined;
+  const filed = prevLink?.folder ?? undefined;
   const old = oldHash ? ctx.booksByHash.get(oldHash) : undefined;
   const kept =
     ctx.filing && old?.groupName && old.groupName !== (filed ?? ctx.deps.groupName)
@@ -433,6 +544,10 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
 
   const t = now();
   const existing = ctx.booksByHash.get(hash);
+  // A replaced book keeps the reader's own tags from the book it replaces.
+  const baseTags = existing?.tags ?? old?.tags ?? null;
+  const mirrored = ctx.tags?.get(b.id);
+  const tags = mirrored ? mergeTags(baseTags ?? [], prevLink?.tags ?? [], mirrored) : baseTags;
   const record: ReadestBook = {
     ...existing,
     hash,
@@ -443,6 +558,7 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
     groupId: groupIdFor(groupName),
     groupName,
     groupUpdatedAt: t,
+    tags,
     metadata: { ...existing?.metadata, title, author, karakeepId: b.id },
     metadataUpdatedAt: t,
     readingStatus: existing?.readingStatus ?? "unread",
@@ -465,6 +581,7 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
       tombstoned: false,
       coverKey: cover?.key,
       folder: kept ? filed : groupName,
+      tags: mirrored ?? prevLink?.tags ?? null,
     },
     t,
   );

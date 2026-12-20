@@ -26,6 +26,10 @@ Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :101
 `/bookmarks/{bookmarkId}` :1491, `/bookmarks/{bookmarkId}/highlights` :2337,
 `/highlights` :3618).
 
+A bookmark (in the list and in one-bookmark responses) carries `tags`, each
+`{id, name, attachedBy}` with `attachedBy` `ai` or `human`
+(`packages/shared/types/tags.ts:18`, `packages/shared/types/bookmarks.ts:210`).
+
 ## Lists
 
 - A membership row has an `addedAt` (`packages/db/schema.ts:601`), but no API returns it,

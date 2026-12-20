@@ -10,6 +10,8 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
   no list in `Karakeep` itself. Moving a link between lists, or renaming a list, moves
   the book, and moving a book between folders in Readest moves the link between lists;
   its highlights and reading progress stay.
+- Each book carries the link's Karakeep tags, and a `list:<path>` tag for every list it
+  is in (a book sits in one folder, but a link can be in several lists).
 - Each book's cover is the article's preview image. An article without one gets a cover
   with its title and site name, coloured by site. Books added before covers existed get
   theirs on later passes, without being re-uploaded.
@@ -71,6 +73,10 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
 | `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
 | `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
+| `tags` | `one-way` | `off`: no tags are written, and books keep the ones they have. `one-way`: Karakeep's tags are copied onto the book |
+| `tags_human` | on | tags a person attached in Karakeep are not copied (and the ones the bridge copied are removed) |
+| `tags_ai` | on | tags Karakeep's AI attached are not copied (and the ones the bridge copied are removed) |
+| `tags_lists` | on | no `list:<path>` tags (and the ones the bridge wrote are removed). With `folders` off as well, the lists are not read at all |
 | `folders` | `two-way` | `off`: lists are not read, new books go to the `Karakeep` folder and no book is moved. `one-way`: Karakeep decides; a book you move to another folder inside `Karakeep` is put back. `two-way`: a book you move inside `Karakeep` stays where you put it, and its link moves to that folder's list |
 
 ### Folders
@@ -100,6 +106,21 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 - If the lists cannot be read, that sync moves nothing and new books go to `Karakeep`;
   they are filed on a later sync.
 - Turning folders off leaves every book where it is.
+
+### Tags
+
+- A book's tags are the link's Karakeep tags plus `list:<path>` for each manual list it
+  is in, the path being its folder below `Karakeep` (`list:Tech/Rust`). Readest's shelves
+  can filter on them.
+- Tags you add in Readest are yours: the bridge remembers which tags it wrote and only
+  ever adds or removes those. In `one-way` a tag the bridge wrote and you removed comes
+  back on the next sync; change it in Karakeep instead.
+- A tag change never touches the book's file, fingerprint, highlights or progress; it
+  syncs on Readest's metadata clock (`metadataUpdatedAt`), so the apps pick it up.
+- If the lists cannot be read, that sync changes no tags, so list tags are never dropped
+  by a failed read. Two-way folder moves update the list tags in the same sync.
+- After `rebuild` the bridge no longer knows which tags it wrote, so the next sync only
+  adds; a tag removed in Karakeep meanwhile stays on the book.
 
 `status` lists the switches that are off. A stored value that no longer parses is
 ignored, with a line in `status` and `doctor`; a bad env value stops the command.
