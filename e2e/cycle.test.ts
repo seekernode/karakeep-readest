@@ -388,7 +388,7 @@ describe("full cycle", () => {
   });
 });
 
-describe("folders, both ways", () => {
+describe("folders and tags", () => {
   let id = "";
   let hash = "";
   const lists: Record<string, string> = {};
@@ -483,12 +483,32 @@ describe("folders, both ways", () => {
     await invariants();
   });
 
+  test("Karakeep tags and the list become book tags; the reader's own tag stays", async () => {
+    await kk("POST", `/bookmarks/${id}/tags`, { tags: [{ tagName: "e2etag" }] });
+    const book = (await bookFor(id)) as ReadestBook;
+    const t = Date.now();
+    await readestPush({
+      books: [
+        { ...book, tags: [...(book.tags ?? []), "mine"], metadataUpdatedAt: t, updatedAt: t },
+      ],
+    });
+    sync();
+    expect([...((await bookFor(id))?.tags ?? [])].sort()).toEqual([
+      "e2etag",
+      "list:Engineering",
+      "mine",
+    ]);
+    await invariants();
+  });
+
   test("a new folder in Readest becomes a nested Karakeep list", async () => {
     await moveInReadest("Karakeep/Engineering/Rust");
     sync();
     const now = await listsOf(id);
     expect(now.map((l) => [l.name, l.parentId])).toEqual([["Rust", lists.tech as string]]);
-    expect((await bookFor(id))?.groupName).toBe("Karakeep/Engineering/Rust");
+    const book = await bookFor(id);
+    expect(book?.groupName).toBe("Karakeep/Engineering/Rust");
+    expect([...(book?.tags ?? [])].sort()).toEqual(["e2etag", "list:Engineering/Rust", "mine"]);
     await invariants();
   });
 
