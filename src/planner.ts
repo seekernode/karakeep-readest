@@ -12,7 +12,8 @@ export type ReadingStatus = "unread" | "reading" | "finished" | "abandoned";
 
 export interface KBookmark {
   id: string;
-  state: "unarchived" | "archived" | "deleted";
+  /** `filtered`: unarchived, but outside the sync filter (see filter.ts). */
+  state: "unarchived" | "archived" | "deleted" | "filtered";
   /** Version of the article (see `contentKey`); null when there is nothing to read. */
   contentKey: string | null;
   /** The cover the book should have (see `coverKey`); absent when not known this pass. */
@@ -56,6 +57,8 @@ export interface BookLink {
   folder?: string | null;
   /** The tags the bridge last wrote on the book; null when it never has. */
   tags?: string[] | null;
+  /** Tombstoned because the bookmark left the sync filter. */
+  filtered?: boolean;
 }
 
 /** A Karakeep highlight the bridge created from a Readest note. */
@@ -105,8 +108,18 @@ const ALL_ON: Modules = {
 export type Action =
   | { kind: "upload"; bookmarkId: string }
   | { kind: "replace"; bookmarkId: string; oldHash: string }
-  /** `pushDelete: false` when the book is already deleted and only the link needs marking. */
-  | { kind: "tombstone"; bookmarkId: string; bookHash: string; pushDelete: boolean }
+  /**
+   * `pushDelete: false` when the book is already deleted and only the link
+   * needs marking. `filtered` when the bookmark left the sync filter: Karakeep
+   * is left alone, and the book comes back if the bookmark matches again.
+   */
+  | {
+      kind: "tombstone";
+      bookmarkId: string;
+      bookHash: string;
+      pushDelete: boolean;
+      filtered?: true;
+    }
   | { kind: "resurrect"; bookmarkId: string; bookHash: string; readingStatus: ReadingStatus }
   | { kind: "archive"; bookmarkId: string; reason: "finished" | "deleted-in-readest" }
   | { kind: "create-highlight"; bookmarkId: string; note: RNote }
@@ -201,6 +214,7 @@ export function plan(s: PlanInput): Action[] {
       bookmarkId: id,
       bookHash: l.bookHash,
       pushDelete,
+      ...(b.state === "filtered" ? { filtered: true as const } : {}),
     });
 
     if (b.state !== "unarchived") {

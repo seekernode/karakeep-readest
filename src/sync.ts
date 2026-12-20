@@ -8,6 +8,7 @@ import {
   type KarakeepBookmark,
 } from "./article";
 import { coverKey, makeCover } from "./cover";
+import { type FilterRule, holdsFilter, inFilter, type Matches, searchQuery } from "./filter";
 import { groupIdFor, partialMD5 } from "./fingerprint";
 import { chooseList, folderTarget, type KList, type ListChoice, listFolders } from "./folders";
 import type { HighlightColor, Karakeep } from "./karakeep";
@@ -40,7 +41,19 @@ export interface SyncReport {
   /** Actions on bookmarks that failed too often to retry without a `resync`. */
   held: number;
   failed: Array<{ key: string; message: string }>;
+  /** Removals the sync filter planned but held back (see `holdsFilter`); null when none were. */
+  filterHeld: FilterHold | null;
 }
+
+/** A pass that would have taken more than half the shelf off; kept for `status`. */
+export interface FilterHold {
+  query: string;
+  removals: number;
+  onShelf: number;
+  at: number;
+}
+
+export const FILTER_HOLD_KEY = "filter_hold";
 
 /** Upload attempts on one bookmark before the bridge stops retrying it on its own. */
 export const MAX_ATTEMPTS = 5;
@@ -80,6 +93,10 @@ export function describe(a: Action): string {
       return `delete-highlight note=${a.noteId} highlight=${a.highlightId}`;
     case "archive":
       return `archive ${a.bookmarkId} (${a.reason})`;
+    case "tombstone":
+      return a.filtered
+        ? `${a.pushDelete ? "remove" : "record removal of"} ${a.bookmarkId} (outside the sync filter)`
+        : `tombstone ${a.bookmarkId}`;
     case "folder": {
       const what = `${a.push ? "move" : "record folder of"} ${a.bookmarkId} to ${a.groupName}`;
       return a.conflict ? `${what} (conflict: Readest had ${a.conflict}; Karakeep wins)` : what;
@@ -96,7 +113,7 @@ export function describe(a: Action): string {
 /** One reconcile pass: read both sides, plan, apply. Never throws for a single item. */
 export async function runSync(
   deps: SyncDeps,
-  opts: { dryRun?: boolean } = {},
+  opts: { dryRun?: boolean; confirmFilter?: boolean } = {},
 ): Promise<SyncReport> {
   const { karakeep, readest, state, now, log } = deps;
   const settings = deps.settings?.() ?? DEFAULT_SETTINGS;
@@ -106,9 +123,15 @@ export async function runSync(
   const [books, notes] = await Promise.all([readest.pullBooks(), readest.pullNotes()]);
   const links = state.links();
 
+  const rule: FilterRule = {
+    matches: await matchFilter(deps, settings.syncQuery),
+    overrideTag: settings.overrideTag,
+    excludeDomains: settings.excludeDomains,
+  };
+  const onShelf = new Set(links.filter((l) => !l.tombstoned).map((l) => l.bookmarkId));
   const kbookmarks: KBookmark[] = unarchived.map((b) => ({
     id: b.id,
-    state: "unarchived",
+    state: inFilter(b, rule, onShelf.has(b.id)) ? "unarchived" : "filtered",
     contentKey: contentKey(b),
     coverKey: desiredCover(b),
   }));
@@ -170,10 +193,34 @@ export async function runSync(
   });
 
   const attempts = new Map(state.errors().map((e) => [e.key, e.attempts]));
-  const report: SyncReport = { planned, done: 0, deferred: 0, held: 0, failed: [] };
+  const report: SyncReport = {
+    planned,
+    done: 0,
+    deferred: 0,
+    held: 0,
+    failed: [],
+    filterHeld: null,
+  };
+  const isFilterRemoval = (a: Action) => a.kind === "tombstone" && a.filtered && a.pushDelete;
+  const removals = planned.filter(isFilterRemoval).length;
+  const liveHashes = new Set(books.filter((b) => !b.deletedAt).map((b) => b.hash));
+  const live = links.filter((l) => !l.tombstoned && liveHashes.has(l.bookHash)).length;
+  if (holdsFilter(removals, live) && !opts.confirmFilter) {
+    report.filterHeld = { query: settings.syncQuery, removals, onShelf: live, at: now() };
+    log(
+      `sync filter would remove ${removals} of ${live} books; held until confirmed (sync --confirm-filter)`,
+    );
+  }
+  if (!opts.dryRun)
+    state.setMeta(
+      FILTER_HOLD_KEY,
+      report.filterHeld ? JSON.stringify(report.filterHeld) : null,
+      now(),
+    );
   const runnable: Action[] = [];
   let uploads = 0;
   for (const a of planned) {
+    if (report.filterHeld && isFilterRemoval(a)) continue;
     // A cover is a file upload too, so backfilling them shares the cap.
     if (a.kind === "upload" || a.kind === "replace" || a.kind === "cover") {
       if ((attempts.get(actionKey(a)) ?? 0) >= MAX_ATTEMPTS) {
@@ -238,6 +285,20 @@ export async function runSync(
     }
   }
   return report;
+}
+
+/** The bookmarks the sync query matches; `unknown` when Karakeep's search fails. */
+async function matchFilter(deps: SyncDeps, query: string): Promise<Matches> {
+  const search = searchQuery(query);
+  if (search === null) return { kind: "all" };
+  try {
+    return { kind: "ids", ids: await deps.karakeep.searchIds(search) };
+  } catch (e) {
+    deps.log(
+      `could not run the sync filter search, the shelf stays as it is this pass: ${errorMessage(e)}`,
+    );
+    return { kind: "unknown" };
+  }
 }
 
 interface Filing {
@@ -348,7 +409,7 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
       return;
     case "tombstone":
       if (a.pushDelete) await pushBook(ctx, a.bookHash, { deletedAt: now() });
-      state.setTombstoned(a.bookmarkId, true, now());
+      state.setTombstoned(a.bookmarkId, true, now(), a.filtered === true);
       return;
     case "resurrect":
       await pushBook(ctx, a.bookHash, {

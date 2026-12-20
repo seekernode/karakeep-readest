@@ -3,7 +3,8 @@
 Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
 [Readest](https://github.com/readest/readest).
 
-- Every unarchived Karakeep link with readable content shows up in a **Karakeep** folder
+- Every unarchived Karakeep link with readable content that matches your sync filter
+  (by default, links tagged `article` or `to-readest`) shows up in a **Karakeep** folder
   in your Readest library, as an HTML book with its images embedded.
 - Your manual Karakeep lists become folders inside it: a link in list "Tech" is in
   `Karakeep/Tech`, a nested list "Rust" under it in `Karakeep/Tech/Rust`, and a link in
@@ -37,8 +38,10 @@ Status: under construction.
    same limit, after new books.
 6. Optional: run `karakeep-readest serve` and add a Karakeep webhook (Settings >
    Webhooks) pointing at it, with the webhook secret as its token. Subscribe to
-   `crawled` at least (plus `created`, `edited`, `deleted`): a new link has no text
-   until it is crawled, so `created` alone finds nothing to upload. Karakeep refuses to
+   `crawled` at least (plus `created`, `edited`, `ai tagged`, `deleted`): a new link has
+   no text until it is crawled, so `created` alone finds nothing to upload. Attaching or
+   removing a tag fires `edited`, and Karakeep's AI tagging fires `ai tagged`, which is
+   what makes a link that just got its `article` tag show up within seconds. Karakeep refuses to
    call private addresses unless the listener's hostname is in its
    `CRAWLER_ALLOWED_INTERNAL_HOSTNAMES`.
 
@@ -46,7 +49,7 @@ Status: under construction.
 
 | Command | Does |
 |---|---|
-| `sync [--dry-run]` | one reconcile pass; `--dry-run` prints the plan and writes nothing |
+| `sync [--dry-run] [--confirm-filter]` | one reconcile pass; `--dry-run` prints the plan and writes nothing; `--confirm-filter` applies a filter change that was held (see Sync filter) |
 | `serve` | webhook listener on `LISTEN_HOST:LISTEN_PORT`, `POST /webhook` with `Authorization: Bearer <WEBHOOK_SECRET>`; a valid call only makes a sync happen sooner |
 | `status` | books on the shelf, highlights sent, highlights that could not be placed, items with errors, the last pass |
 | `resync <bookmarkId\|--all>` | forget recorded failures so the next sync retries them |
@@ -77,6 +80,9 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | `tags_human` | on | tags a person attached in Karakeep are not copied (and the ones the bridge copied are removed) |
 | `tags_ai` | on | tags Karakeep's AI attached are not copied (and the ones the bridge copied are removed) |
 | `tags_lists` | on | no `list:<path>` tags (and the ones the bridge wrote are removed). With `folders` off as well, the lists are not read at all |
+| `sync_query` | `#article or #to-readest` | which unarchived links sync, in Karakeep's search syntax (`#tag`, `list:Name`, `or`, parentheses); `*` syncs every unarchived link. See Sync filter |
+| `override_tag` | `to-readest` | a link with this tag always syncs, whatever `sync_query` and `exclude_domains` say |
+| `exclude_domains` | `x.com,twitter.com,github.com,youtube.com,youtu.be` | links from these hosts (and their subdomains) never sync without the override tag; `none` for no hosts |
 | `folders` | `two-way` | `off`: lists are not read, new books go to the `Karakeep` folder and no book is moved. `one-way`: Karakeep decides; a book you move to another folder inside `Karakeep` is put back. `two-way`: a book you move inside `Karakeep` stays where you put it, and its link moves to that folder's list |
 
 ### Folders
@@ -121,6 +127,25 @@ karakeep-readest settings unset covers       # back to the env value or the defa
   by a failed read. Two-way folder moves update the list tags in the same sync.
 - After `rebuild` the bridge no longer knows which tags it wrote, so the next sync only
   adds; a tag removed in Karakeep meanwhile stays on the book.
+
+### Sync filter
+
+- A link syncs when it carries the override tag, or when it matches `sync_query` and its
+  host is not excluded. The bridge runs the query through Karakeep's own search, always
+  limited to unarchived links (`(<query>) -is:archived`), so any query that works in
+  Karakeep's search bar works here.
+- A link that leaves the filter (you remove its tag, or change the query) has its book
+  removed from Readest. Nothing changes in Karakeep: it is not archived, and the
+  highlights already sent stay. The bridge records that it removed the book, so this is
+  never read as you deleting it.
+- A link that matches again gets the same book back, with its highlights and reading
+  progress.
+- A pass that would remove more than half the books on the shelf is held: nothing is
+  removed, `status` shows `HELD` with the counts, and `sync --confirm-filter` applies it.
+  New matches still arrive while a removal is held. This catches a mistyped query.
+- If Karakeep's search fails, that pass adds and removes nothing.
+- Karakeep's search reads its search index, which it updates a few seconds after a link
+  changes; a link missing from the index is treated as not matching until it is indexed.
 
 `status` lists the switches that are off. A stored value that no longer parses is
 ignored, with a line in `status` and `doctor`; a bad env value stops the command.

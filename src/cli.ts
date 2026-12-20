@@ -17,11 +17,11 @@ import {
   SPECS,
 } from "./settings";
 import { processAlive, State } from "./state";
-import { runSync, type SyncDeps, type SyncReport } from "./sync";
+import { FILTER_HOLD_KEY, type FilterHold, runSync, type SyncDeps, type SyncReport } from "./sync";
 
 const USAGE = `karakeep-readest <command> [--dry-run]
 
-  sync                     run one reconcile pass
+  sync [--confirm-filter]  run one reconcile pass; --confirm-filter applies a held filter change
   serve                    listen for Karakeep webhooks and trigger syncs
   status                   linked items, failures, last run
   resync <bookmarkId|--all>  forget recorded failures so the next sync retries them
@@ -69,11 +69,12 @@ function summarize(r: SyncReport): string {
   const counts = new Map<string, number>();
   for (const a of r.planned) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
   const planned = [...counts].map(([k, n]) => `${k}=${n}`).join(" ") || "nothing to do";
-  return `${planned}; done=${r.done} failed=${r.failed.length} deferred=${r.deferred} held=${r.held}`;
+  const filter = r.filterHeld ? ` filter-held=${r.filterHeld.removals}` : "";
+  return `${planned}; done=${r.done} failed=${r.failed.length} deferred=${r.deferred} held=${r.held}${filter}`;
 }
 
 /** One sync under the run lock; false when another pass holds it. */
-async function lockedSync(d: SyncDeps, dryRun: boolean): Promise<boolean> {
+async function lockedSync(d: SyncDeps, dryRun: boolean, confirmFilter = false): Promise<boolean> {
   const { state } = d;
   if (!state.tryLock(process.pid, Date.now(), LOCK_STALE_MS, processAlive)) {
     log("another sync is running; skipped");
@@ -81,7 +82,7 @@ async function lockedSync(d: SyncDeps, dryRun: boolean): Promise<boolean> {
   }
   const run = state.startRun(Date.now(), dryRun);
   try {
-    const report = await runSync(d, { dryRun });
+    const report = await runSync(d, { dryRun, confirmFilter });
     const summary = summarize(report);
     state.finishRun(run, Date.now(), report.done, report.failed.length, summary);
     log(`${dryRun ? "dry run: " : ""}${summary}`);
@@ -100,8 +101,9 @@ function status(state: State): void {
   const links = state.links();
   const live = links.filter((l) => !l.tombstoned).length;
   const covered = links.filter((l) => !l.tombstoned && l.coverKey).length;
+  const filtered = links.filter((l) => l.tombstoned && l.filtered).length;
   const out: string[] = [
-    `books: ${live} on the shelf, ${links.length - live} removed`,
+    `books: ${live} on the shelf, ${links.length - live} removed (${filtered} by the sync filter)`,
     `covers: ${covered} of ${live} books on the shelf`,
     `highlights sent to Karakeep: ${state.highlights().length}`,
   ];
@@ -112,6 +114,16 @@ function status(state: State): void {
   });
   out.push(`modules off: ${off.length ? off.join(", ") : "none"}`);
   out.push(`folders: ${r.settings.folders}`);
+  out.push(
+    `sync filter: ${r.settings.syncQuery} (always: #${r.settings.overrideTag}; excluded hosts: ${formatValue(r.settings.excludeDomains)})`,
+  );
+  const hold = state.getMeta(FILTER_HOLD_KEY);
+  if (hold) {
+    const h = JSON.parse(hold) as FilterHold;
+    out.push(
+      `  HELD ${new Date(h.at).toISOString()}: '${h.query}' would remove ${h.removals} of ${h.onShelf} books; run sync --confirm-filter to apply`,
+    );
+  }
   for (const i of r.invalid)
     out.push(`  ignored stored setting ${i.name}=${i.value}: ${i.message}`);
   const last = state.lastRun();
@@ -244,14 +256,15 @@ function settingsCommand(args: string[]): number {
 
 async function main(argv: string[]): Promise<number> {
   const dryRun = argv.includes("--dry-run");
-  const args = argv.filter((a) => a !== "--dry-run");
+  const confirmFilter = argv.includes("--confirm-filter");
+  const args = argv.filter((a) => a !== "--dry-run" && a !== "--confirm-filter");
   const [command, arg] = args;
   switch (command) {
     case "sync": {
       const cfg = loadConfig();
       const state = new State(cfg.stateDb);
       try {
-        await lockedSync(deps(cfg, state), dryRun);
+        await lockedSync(deps(cfg, state), dryRun, confirmFilter);
       } finally {
         state.close();
       }

@@ -55,6 +55,23 @@ describe("karakeep client", () => {
     expect(first.searchParams.get("includeContent")).toBe("false");
   });
 
+  test("search sends the query as is and follows Karakeep's offset cursor", async () => {
+    const { fetch, calls } = fakeFetch((c) => {
+      const cursor = new URL(c.url).searchParams.get("cursor");
+      return cursor === null
+        ? json({ bookmarks: [{ id: "a" }, { id: "b" }], nextCursor: "2" })
+        : json({ bookmarks: [{ id: "c" }], nextCursor: null });
+    });
+    const k = httpKarakeep("https://k.example.com", "key", fetch);
+    const ids = await k.searchIds("(#article or #to read) -is:archived");
+    expect([...ids]).toEqual(["a", "b", "c"]);
+    const first = new URL(calls[0]?.url ?? "");
+    expect(first.pathname).toBe("/api/v1/bookmarks/search");
+    expect(first.searchParams.get("q")).toBe("(#article or #to read) -is:archived");
+    expect(first.searchParams.get("includeContent")).toBe("false");
+    expect(new URL(calls[1]?.url ?? "").searchParams.get("cursor")).toBe("2");
+  });
+
   test("a list without a type is a manual one", async () => {
     const { fetch } = fakeFetch(() =>
       json({ lists: [{ id: "l", name: "Tech", parentId: null, icon: "x" }] }),

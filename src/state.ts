@@ -95,6 +95,11 @@ export class State {
         value      TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS meta (
+        key        TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS lock (
         id  INTEGER PRIMARY KEY CHECK (id = 1),
         pid INTEGER NOT NULL,
@@ -117,6 +122,10 @@ export class State {
     // Added with tags: NULL means the bridge never wrote tags on the book, so
     // the first pass only adds and removes nothing.
     if (!cols.includes("tags")) this.db.exec("ALTER TABLE links ADD COLUMN tags TEXT");
+    // Added with the sync filter: 1 when the bridge removed the book because its
+    // bookmark left the filter, so it is not mistaken for a book deleted in Readest.
+    if (!cols.includes("filtered"))
+      this.db.exec("ALTER TABLE links ADD COLUMN filtered INTEGER NOT NULL DEFAULT 0");
   }
 
   close(): void {
@@ -139,10 +148,11 @@ export class State {
           cover_key: string | null;
           folder: string | null;
           tags: string | null;
+          filtered: number;
         },
         []
       >(
-        "SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder, tags FROM links",
+        "SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder, tags, filtered FROM links",
       )
       .all()
       .map((r) => ({
@@ -153,6 +163,7 @@ export class State {
         coverKey: r.cover_key,
         folder: r.folder,
         tags: r.tags === null ? null : (JSON.parse(r.tags) as string[]),
+        filtered: r.filtered === 1,
       }));
   }
 
@@ -163,7 +174,7 @@ export class State {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (bookmark_id) DO UPDATE SET
            book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6,
-           folder = ?7, tags = ?8`,
+           folder = ?7, tags = ?8, filtered = 0`,
       )
       .run(
         l.bookmarkId,
@@ -239,10 +250,31 @@ export class State {
       .run(bookmarkId, coverKey, now);
   }
 
-  setTombstoned(bookmarkId: string, tombstoned: boolean, now: number): void {
+  /** `filtered`: the bridge removed the book because its bookmark left the sync filter. */
+  setTombstoned(bookmarkId: string, tombstoned: boolean, now: number, filtered = false): void {
     this.db
-      .query("UPDATE links SET tombstoned = ?2, updated_at = ?3 WHERE bookmark_id = ?1")
-      .run(bookmarkId, tombstoned ? 1 : 0, now);
+      .query(
+        "UPDATE links SET tombstoned = ?2, filtered = ?4, updated_at = ?3 WHERE bookmark_id = ?1",
+      )
+      .run(bookmarkId, tombstoned ? 1 : 0, now, tombstoned && filtered ? 1 : 0);
+  }
+
+  getMeta(key: string): string | null {
+    return (
+      this.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?1").get(key)
+        ?.value ?? null
+    );
+  }
+
+  setMeta(key: string, value: string | null, now: number): void {
+    if (value === null) this.db.query("DELETE FROM meta WHERE key = ?1").run(key);
+    else
+      this.db
+        .query(
+          `INSERT INTO meta (key, value, updated_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (key) DO UPDATE SET value = ?2, updated_at = ?3`,
+        )
+        .run(key, value, now);
   }
 
   highlights(): HighlightLink[] {

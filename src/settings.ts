@@ -29,6 +29,12 @@ export interface Settings {
   tagsAi: boolean;
   /** Every list a bookmark is in becomes a `list:<path>` tag. */
   tagsLists: boolean;
+  /** Which unarchived bookmarks become books, in Karakeep's search syntax; `*` for all. */
+  syncQuery: string;
+  /** A bookmark with this tag syncs whatever the query and the excluded domains say. */
+  overrideTag: string;
+  /** Hosts (and their subdomains) whose bookmarks never sync without the override tag. */
+  excludeDomains: string[];
 }
 
 export type SettingName = keyof typeof SPECS;
@@ -62,6 +68,29 @@ function tagMode(raw: string): TagMode {
   const v = raw.trim().toLowerCase();
   if ((TAG_MODES as readonly string[]).includes(v)) return v as TagMode;
   throw new Error(`expected ${TAG_MODES.join(", ")}, got '${raw}'`);
+}
+
+function text(raw: string): string {
+  const v = raw.trim();
+  if (!v) throw new Error("expected a value, got nothing");
+  return v;
+}
+
+function tagName(raw: string): string {
+  const v = text(raw).replace(/^#/, "");
+  if (/\s/.test(v)) throw new Error(`a tag name without spaces, got '${raw}'`);
+  return v;
+}
+
+/** Comma- or space-separated hosts, lower-cased; `none` for an empty list. */
+function domains(raw: string): string[] {
+  const v = raw.trim().toLowerCase();
+  if (v === "none") return [];
+  const out = v.split(/[\s,]+/).filter(Boolean);
+  for (const d of out)
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) throw new Error(`'${d}' is not a host name`);
+  if (!out.length) throw new Error("expected host names or none");
+  return [...new Set(out)];
 }
 
 const spec = <K extends keyof Settings>(s: Spec<K>) => s;
@@ -128,6 +157,24 @@ export const SPECS = {
     parse: bool,
     help: "tag each book list:<path> for every Karakeep list it is in",
   }),
+  sync_query: spec({
+    field: "syncQuery",
+    default: "#article or #to-readest",
+    parse: text,
+    help: "which unarchived bookmarks sync, in Karakeep search syntax; * for all",
+  }),
+  override_tag: spec({
+    field: "overrideTag",
+    default: "to-readest",
+    parse: tagName,
+    help: "a bookmark with this tag always syncs, even from an excluded domain",
+  }),
+  exclude_domains: spec({
+    field: "excludeDomains",
+    default: ["x.com", "twitter.com", "github.com", "youtube.com", "youtu.be"],
+    parse: domains,
+    help: "hosts whose bookmarks never sync without the override tag; none for no hosts",
+  }),
 } as const;
 
 export const SETTING_NAMES = Object.keys(SPECS) as SettingName[];
@@ -140,8 +187,7 @@ export function isSettingName(name: string): name is SettingName {
 
 /** Checks a value for `name`, returning it normalised; throws when it is not valid. */
 export function normalise(name: SettingName, raw: string): string {
-  const v = (SPECS[name].parse as (r: string) => unknown)(raw);
-  return typeof v === "boolean" ? (v ? "on" : "off") : String(v);
+  return formatValue((SPECS[name].parse as (r: string) => unknown)(raw));
 }
 
 export interface Resolved {
@@ -194,5 +240,7 @@ export function resolveSettings(env: Env, stored: Record<string, string>): Resol
 export const DEFAULT_SETTINGS: Settings = resolveSettings({}, {}).settings;
 
 export function formatValue(v: unknown): string {
-  return typeof v === "boolean" ? (v ? "on" : "off") : String(v);
+  if (typeof v === "boolean") return v ? "on" : "off";
+  if (Array.isArray(v)) return v.length ? v.join(",") : "none";
+  return String(v);
 }

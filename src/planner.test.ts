@@ -711,3 +711,69 @@ describe("plan: folders", () => {
     expect(actions.filter((a) => a.kind === "folder")).toEqual([]);
   });
 });
+
+describe("plan: sync filter", () => {
+  test("a bookmark outside the filter is never uploaded", () => {
+    expect(plan(input({ bookmarks: [bm("a", { state: "filtered" })] }))).toEqual([]);
+  });
+
+  test("a book whose bookmark left the filter is removed from Readest only", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "filtered" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: true, filtered: true },
+    ]);
+  });
+
+  test("a finished book outside the filter is removed, not archived", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "filtered" })],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["tombstone"]);
+  });
+
+  test("back in the filter, the same book comes back with its progress", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { deletedAt: 5, readingStatus: "reading" })],
+        links: [link("a", "h", { tombstoned: true })],
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "resurrect", bookmarkId: "a", bookHash: "h", readingStatus: "reading" },
+    ]);
+  });
+
+  test("a removed book stays removed while its bookmark is outside the filter", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "filtered" })],
+        books: [book("h", { deletedAt: 5 })],
+        links: [link("a", "h", { tombstoned: true })],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("with articles off, a book outside the filter stays", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "filtered" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+        modules: { articles: false },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+});

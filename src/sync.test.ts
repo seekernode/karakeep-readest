@@ -7,9 +7,9 @@ import type { Karakeep, NewHighlight } from "./karakeep";
 import { karakeepText } from "./locate";
 import type { RNote } from "./planner";
 import type { Readest, ReadestBook } from "./readest";
-import { resolveSettings } from "./settings";
+import { DEFAULT_SETTINGS, resolveSettings, type Settings } from "./settings";
 import { State } from "./state";
-import { MAX_ATTEMPTS, runSync, type SyncDeps } from "./sync";
+import { FILTER_HOLD_KEY, MAX_ATTEMPTS, runSync, type SyncDeps } from "./sync";
 
 const ARTICLE =
   "<div><p>The first paragraph sets the scene.</p>" +
@@ -22,6 +22,8 @@ class FakeKarakeep implements Karakeep {
   assets = new Map<string, Uint8Array>();
   failArchive = false;
   failLists = false;
+  failSearch = false;
+  searches: string[] = [];
   lists = new Map<string, KList>();
   /** list id -> bookmark ids, in the order they were added. */
   members = new Map<string, string[]>();
@@ -57,6 +59,22 @@ class FakeKarakeep implements Karakeep {
       listId,
       (this.members.get(listId) ?? []).filter((id) => id !== bookmarkId),
     );
+  }
+
+  /**
+   * Understands only what the tests send: `(#a or #b) -is:archived`. The real
+   * syntax is Karakeep's own, checked against a live server.
+   */
+  async searchIds(query: string) {
+    this.searches.push(query);
+    if (this.failSearch) throw new Error("search unavailable");
+    const m = /^\((.*)\) -is:archived$/.exec(query);
+    if (!m) throw new Error(`fake cannot parse ${query}`);
+    const want = (m[1] as string).split(" or ").map((t) => t.trim().replace(/^#/, ""));
+    const ids = [...this.bookmarks.values()]
+      .filter((b) => !b.archived && (b.tags ?? []).some((t) => want.includes(t.name)))
+      .map((b) => b.id);
+    return new Set(ids);
   }
 
   async ping() {}
@@ -183,8 +201,12 @@ beforeEach(() => {
     log: () => {},
     groupName: "Karakeep",
     maxUploads: 10,
+    settings: () => EVERYTHING,
   };
 });
+
+// Most tests are about other modules, so they sync every bookmark.
+const EVERYTHING: Settings = { ...DEFAULT_SETTINGS, syncQuery: "*", excludeDomains: [] };
 
 const sync = (opts?: { dryRun?: boolean }) => runSync(deps, opts);
 const hashOf = (bookmarkId: string) =>
@@ -500,7 +522,7 @@ describe("rebuild", () => {
 
 describe("sync: settings", () => {
   beforeEach(() => {
-    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+    deps.settings = () => resolveSettings({ KR_SYNC_QUERY: "*" }, state.storedSettings()).settings;
   });
 
   test("covers off: a new book has no cover; switching on backfills it without re-upload", async () => {
@@ -552,7 +574,7 @@ describe("sync: settings", () => {
 
 describe("sync: folders", () => {
   beforeEach(() => {
-    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+    deps.settings = () => resolveSettings({ KR_SYNC_QUERY: "*" }, state.storedSettings()).settings;
   });
 
   const folderOf = (id: string) => bookOf(id).groupName;
@@ -832,7 +854,7 @@ describe("sync: folders", () => {
 
 describe("sync: tags", () => {
   beforeEach(() => {
-    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+    deps.settings = () => resolveSettings({ KR_SYNC_QUERY: "*" }, state.storedSettings()).settings;
   });
 
   const tagsOf = (id: string) => bookOf(id).tags ?? [];
@@ -978,5 +1000,106 @@ describe("sync: tags", () => {
     await sync();
     expect(tagsOf("a")).toEqual(["list:Cooking/Bread"]);
     expect((await sync()).planned).toEqual([]);
+  });
+});
+
+describe("sync: filter", () => {
+  const FILTER: Settings = { ...DEFAULT_SETTINGS, syncQuery: "#article or #keep-me" };
+  beforeEach(() => {
+    deps.settings = () => FILTER;
+  });
+
+  test("only matching bookmarks become books; Karakeep is searched for unarchived ones", async () => {
+    k.add("a");
+    k.tag("a", "article");
+    k.add("b");
+    await sync();
+    expect(state.links().map((l) => l.bookmarkId)).toEqual(["a"]);
+    expect(k.searches).toEqual(["(#article or #keep-me) -is:archived"]);
+  });
+
+  test("a match from an excluded host stays off unless it has the override tag", async () => {
+    k.add("gh");
+    k.tag("gh", "article");
+    (k.bookmarks.get("gh") as KarakeepBookmark).content.url = "https://github.com/o/r";
+    k.add("x");
+    (k.bookmarks.get("x") as KarakeepBookmark).content.url = "https://x.com/p/1";
+    k.tag("x", "to-readest");
+    await sync();
+    expect(state.links().map((l) => l.bookmarkId)).toEqual(["x"]);
+  });
+
+  test("leaving the filter removes the book without archiving; coming back restores it whole", async () => {
+    for (const id of ["a", "b", "c"]) {
+      k.add(id);
+      k.tag(id, "article");
+    }
+    await sync();
+    const hash = hashOf("a");
+    r.addNote("n1", hash, "memorable line");
+    Object.assign(r.books.get(hash) as ReadestBook, {
+      progress: [3, 10],
+      readingStatus: "reading",
+    });
+    await sync();
+
+    k.untag("a", "article");
+    const out = await sync();
+    expect(out.filterHeld).toBeNull();
+    expect(r.books.get(hash)?.deletedAt).toBeGreaterThan(0);
+    expect(k.bookmarks.get("a")?.archived).toBe(false);
+    expect(state.links().find((l) => l.bookmarkId === "a")).toMatchObject({
+      tombstoned: true,
+      filtered: true,
+    });
+    // Its highlight stays in Karakeep.
+    expect(k.highlights.size).toBe(1);
+    expect((await sync()).planned).toEqual([]);
+
+    k.tag("a", "keep-me");
+    await sync();
+    const back = r.books.get(hash) as ReadestBook;
+    expect(hashOf("a")).toBe(hash);
+    expect(back.deletedAt).toBeNull();
+    expect(back).toMatchObject({ progress: [3, 10], readingStatus: "reading" });
+    expect(r.notes.get("n1")?.deletedAt).toBeNull();
+    expect(state.links().find((l) => l.bookmarkId === "a")?.filtered).toBe(false);
+  });
+
+  test("a pass that would empty more than half the shelf is held until confirmed", async () => {
+    for (const id of ["a", "b", "c"]) {
+      k.add(id);
+      k.tag(id, "article");
+    }
+    await sync();
+    k.untag("a", "article");
+    k.untag("b", "article");
+    k.add("d");
+    k.tag("d", "article");
+
+    const held = await sync();
+    expect(held.filterHeld).toMatchObject({ removals: 2, onShelf: 3 });
+    expect(r.books.get(hashOf("a"))?.deletedAt).toBeNull();
+    expect(hashOf("d")).toBeDefined();
+    expect(JSON.parse(state.getMeta(FILTER_HOLD_KEY) ?? "null")).toMatchObject({ removals: 2 });
+
+    const confirmed = await runSync(deps, { confirmFilter: true });
+    expect(confirmed.filterHeld).toBeNull();
+    expect(r.books.get(hashOf("a"))?.deletedAt).toBeGreaterThan(0);
+    expect(r.books.get(hashOf("b"))?.deletedAt).toBeGreaterThan(0);
+    expect(state.getMeta(FILTER_HOLD_KEY)).toBeNull();
+  });
+
+  test("when the search fails, nothing comes or goes", async () => {
+    k.add("a");
+    k.tag("a", "article");
+    await sync();
+    k.failSearch = true;
+    k.untag("a", "article");
+    k.add("b");
+    k.tag("b", "article");
+    const out = await sync();
+    expect(out.planned.filter((a) => a.kind === "upload" || a.kind === "tombstone")).toEqual([]);
+    expect(r.books.get(hashOf("a"))?.deletedAt).toBeNull();
   });
 });

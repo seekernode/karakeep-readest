@@ -11,6 +11,7 @@ relative to that repo. REST base is `<KARAKEEP_URL>/api/v1`, auth is
 | `GET /users/me` | `doctor`: the key is valid |
 | `GET /bookmarks?archived=false&includeContent=true&limit=&cursor=` | the reading list; page with `nextCursor` until `null` |
 | `GET /bookmarks/{id}?includeContent=true` | one bookmark with its article HTML |
+| `GET /bookmarks/search?q=&includeContent=false&limit=100&cursor=` | the sync filter. `q` is the search-bar syntax (`#tag`, `list:Name`, `is:archived`, `or`, `-` to negate, parentheses; `packages/shared/searchQueryParser.ts:446`). `cursor` is a numeric offset, `nextCursor` the next one or `null` (`packages/api/routes/bookmarks.ts:65-100`). Qualifiers are matched in the database, then the hits come from Meilisearch (`packages/trpc/routers/bookmarks.ts:1029-1063`), so a bookmark not yet indexed is missing and search fails when Meilisearch is down |
 | `PATCH /bookmarks/{id}` `{"archived": true\|false}` | archive (never `DELETE`) |
 | `GET /bookmarks/{id}/highlights` | highlights on one bookmark (`rebuild` matches them to notes) |
 | `POST /highlights` | create a highlight (body below) |
@@ -77,7 +78,9 @@ A highlight is `{bookmarkId, startOffset, endOffset, color, text, prefix, suffix
 
 - Events: `created`, `edited`, `crawled`, `ai tagged`, `deleted`
   (`packages/shared/types/webhooks.ts:6`). Archiving goes through `updateBookmark`
-  (`packages/trpc/routers/bookmarks.ts:580`), which fires `edited`.
+  (`packages/trpc/routers/bookmarks.ts:580`), which fires `edited`. Attaching or detaching tags
+  (`updateTags`) fires `edited` too (`packages/trpc/routers/bookmarks.ts:1495`); AI
+  tagging fires `ai tagged` (`apps/workers/workers/inference/tagging.ts:724`).
 - Delivery: `POST` JSON `{jobId, bookmarkId, userId, url, type, operation}`, with
   `Authorization: Bearer <token>` when the webhook has a token
   (`apps/workers/workers/webhookWorker.ts:142-146`).

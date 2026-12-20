@@ -15,6 +15,9 @@ describe("settings", () => {
       tagsHuman: true,
       tagsAi: true,
       tagsLists: true,
+      syncQuery: "#article or #to-readest",
+      overrideTag: "to-readest",
+      excludeDomains: ["x.com", "twitter.com", "github.com", "youtube.com", "youtu.be"],
     });
   });
 
@@ -54,6 +57,24 @@ describe("settings", () => {
     expect(normalise("folders", "OFF")).toBe("off");
     expect(() => normalise("folders", "on")).toThrow("two-way");
     expect(resolveSettings({}, { folders: "sideways" }).invalid[0]?.name).toBe("folders");
+  });
+
+  test("the filter settings take a query, a tag and a host list", () => {
+    const r = resolveSettings(
+      { KR_SYNC_QUERY: " #substack ", KR_EXCLUDE_DOMAINS: "Example.com, news.example.org" },
+      { override_tag: "#keep" },
+    );
+    expect(r.settings).toMatchObject({
+      syncQuery: "#substack",
+      overrideTag: "keep",
+      excludeDomains: ["example.com", "news.example.org"],
+    });
+    expect(normalise("exclude_domains", "none")).toBe("none");
+    expect(normalise("exclude_domains", "a.com b.com,a.com")).toBe("a.com,b.com");
+    expect(() => normalise("exclude_domains", "not a host!")).toThrow();
+    expect(() => normalise("override_tag", "two words")).toThrow();
+    expect(() => normalise("sync_query", "   ")).toThrow();
+    expect(resolveSettings({}, { exclude_domains: "none" }).settings.excludeDomains).toEqual([]);
   });
 
   test("stored values persist in the state database and can be dropped", () => {

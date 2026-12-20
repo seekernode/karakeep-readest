@@ -25,6 +25,8 @@ export interface Karakeep {
   ping(): Promise<void>;
   /** Every unarchived bookmark, with article HTML inline where Karakeep has it. */
   listUnarchived(): Promise<KarakeepBookmark[]>;
+  /** Ids of every bookmark matching a query in Karakeep's search syntax. */
+  searchIds(query: string): Promise<Set<string>>;
   /** One bookmark with its content; null when it no longer exists. */
   getBookmark(id: string): Promise<KarakeepBookmark | null>;
   /** The article HTML stored as a `linkHtmlContent` asset. */
@@ -101,6 +103,29 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
           nextCursor: string | null;
         };
         out.push(...page.bookmarks);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
+    },
+
+    async searchIds(query) {
+      const out = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const q = new URLSearchParams({
+          q: query,
+          includeContent: "false",
+          limit: String(ID_PAGE_SIZE),
+        });
+        if (cursor) q.set("cursor", cursor);
+        const res = await request(fetchFn, "GET", `${api}/bookmarks/search?${q}`, {
+          headers: auth,
+        });
+        const page = (await res.json()) as {
+          bookmarks: Array<{ id: string }>;
+          nextCursor: string | null;
+        };
+        for (const b of page.bookmarks) out.add(b.id);
         cursor = page.nextCursor;
       } while (cursor);
       return out;
