@@ -1,4 +1,5 @@
-import { contentKey } from "./article";
+import { bookTitle, contentKey } from "./article";
+import { coverKey } from "./cover";
 import type { Karakeep } from "./karakeep";
 import type { BookLink, HighlightLink } from "./planner";
 import type { Readest, ReadestBook } from "./readest";
@@ -17,6 +18,8 @@ const squash = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, "");
 /**
  * Recreates the state DB's links from both servers: books by the `karakeepId`
  * the bridge writes into their metadata, highlights by matching quote text.
+ * A book with a `coverHash` counts as having its current cover; one without
+ * gets a cover on the next passes.
  * A deleted book is recorded as already handled, so a rebuild never archives
  * anything in Karakeep on its own.
  */
@@ -44,6 +47,8 @@ export async function rebuild(
       bookHash: book.hash,
       contentKey: (bm && contentKey(bm)) ?? "",
       tombstoned: book.deletedAt != null,
+      // A book that advertises a cover is taken to have the current one.
+      coverKey: bm && book.coverHash ? coverKey(bm, bookTitle(bm)) : null,
     });
     const live = notes.filter((n) => n.bookHash === book.hash && !n.deletedAt && n.text);
     if (!bm || live.length === 0) continue;

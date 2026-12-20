@@ -1,11 +1,13 @@
 import {
   type ArticleSource,
   articleSource,
+  bookTitle,
   buildArticle,
   contentKey,
   type FetchImage,
   type KarakeepBookmark,
 } from "./article";
+import { coverKey, makeCover } from "./cover";
 import { groupIdFor, partialMD5 } from "./fingerprint";
 import type { HighlightColor, Karakeep } from "./karakeep";
 import { karakeepText, locate } from "./locate";
@@ -44,12 +46,21 @@ const bookmarkKey = (id: string) => `bookmark:${id}`;
 const noteKey = (id: string) => `note:${id}`;
 
 function actionKey(a: Action): string {
-  return a.kind === "delete-highlight"
-    ? noteKey(a.noteId)
-    : a.kind === "create-highlight"
-      ? noteKey(a.note.id)
-      : bookmarkKey(a.bookmarkId);
+  switch (a.kind) {
+    case "delete-highlight":
+      return noteKey(a.noteId);
+    case "create-highlight":
+      return noteKey(a.note.id);
+    // Separate from the bookmark's key so a failing cover never holds back its book.
+    case "cover":
+      return `cover:${a.bookmarkId}`;
+    default:
+      return bookmarkKey(a.bookmarkId);
+  }
 }
+
+const desiredCover = (b: KarakeepBookmark) =>
+  contentKey(b) === null ? null : coverKey(b, bookTitle(b));
 
 export function describe(a: Action): string {
   switch (a.kind) {
@@ -80,6 +91,7 @@ export async function runSync(
     id: b.id,
     state: "unarchived",
     contentKey: contentKey(b),
+    coverKey: desiredCover(b),
   }));
   for (const l of links) {
     if (cache.has(l.bookmarkId)) continue;
@@ -94,7 +106,12 @@ export async function runSync(
     kbookmarks.push(
       b === null
         ? { id: l.bookmarkId, state: "deleted", contentKey: null }
-        : { id: b.id, state: b.archived ? "archived" : "unarchived", contentKey: contentKey(b) },
+        : {
+            id: b.id,
+            state: b.archived ? "archived" : "unarchived",
+            contentKey: contentKey(b),
+            coverKey: desiredCover(b),
+          },
     );
   }
 
@@ -116,7 +133,8 @@ export async function runSync(
   const runnable: Action[] = [];
   let uploads = 0;
   for (const a of planned) {
-    if (a.kind === "upload" || a.kind === "replace") {
+    // A cover is a file upload too, so backfilling them shares the cap.
+    if (a.kind === "upload" || a.kind === "replace" || a.kind === "cover") {
       if ((attempts.get(actionKey(a)) ?? 0) >= MAX_ATTEMPTS) {
         report.held++;
         continue;
@@ -200,7 +218,35 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
       await karakeep.deleteHighlight(a.highlightId);
       state.removeHighlight(a.noteId);
       return;
+    case "cover": {
+      const b = await bookmark(ctx, a.bookmarkId);
+      const cover = await uploadCover(ctx, b, a.bookHash);
+      await pushBook(ctx, a.bookHash, cover.fields);
+      state.setCoverKey(a.bookmarkId, cover.key, now());
+      return;
+    }
   }
+}
+
+/**
+ * Uploads the bookmark's cover for book `hash` and returns the book fields that
+ * advertise it: apps that already hold the book re-fetch `cover.png` only when
+ * `coverHash` changes with a newer `coverUpdatedAt`.
+ */
+async function uploadCover(
+  ctx: Ctx,
+  b: KarakeepBookmark,
+  hash: string,
+): Promise<{ key: string; fields: Partial<ReadestBook> }> {
+  const { karakeep, readest, now, log } = ctx.deps;
+  const title = bookTitle(b);
+  const cover = await makeCover(b, title, (id, max) => karakeep.getAssetBytes(id, max));
+  if (cover.reason) log(`cover ${b.id}: ${cover.reason}; using a title cover`);
+  await readest.uploadCover(hash, cover.bytes);
+  return {
+    key: coverKey(b, title),
+    fields: { coverHash: partialMD5(cover.bytes), coverUpdatedAt: now() },
+  };
 }
 
 async function bookmark(ctx: Ctx, id: string): Promise<KarakeepBookmark> {
@@ -225,7 +271,7 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
   const key = contentKey(b);
   if (!key) throw new Error(`bookmark ${b.id} has no readable article`);
   const html = await articleHtml(ctx, b, articleSource(b));
-  const title = (b.title || b.content.title || b.content.url || "Untitled").trim();
+  const title = bookTitle(b);
   const author = (b.content.author ?? "").trim();
   const built = await buildArticle(
     { bookmarkId: b.id, title, url: b.content.url ?? "", html },
@@ -233,6 +279,13 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
   );
   const hash = partialMD5(built.bytes);
   await readest.uploadBook(hash, "html", built.bytes);
+  // A book without a cover is still a book: a failed cover is left for a later pass.
+  let cover: { key: string; fields: Partial<ReadestBook> } | null = null;
+  try {
+    cover = await uploadCover(ctx, b, hash);
+  } catch (e) {
+    ctx.deps.log(`cover ${b.id}: upload failed, retried on a later pass: ${errorMessage(e)}`);
+  }
 
   const t = now();
   const existing = ctx.booksByHash.get(hash);
@@ -254,12 +307,16 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
     updatedAt: t,
     uploadedAt: t,
     deletedAt: null,
+    ...cover?.fields,
   };
   await readest.pushBooks([record]);
   ctx.booksByHash.set(hash, record);
 
   if (oldHash && oldHash !== hash) await pushBook(ctx, oldHash, { deletedAt: t });
-  state.putLink({ bookmarkId: b.id, bookHash: hash, contentKey: key, tombstoned: false }, t);
+  state.putLink(
+    { bookmarkId: b.id, bookHash: hash, contentKey: key, tombstoned: false, coverKey: cover?.key },
+    t,
+  );
 }
 
 /** Re-pushes a pulled book whole with `changes`; the server nulls any field left out. */

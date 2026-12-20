@@ -306,6 +306,76 @@ describe("plan: edges", () => {
   });
 });
 
+describe("plan: covers", () => {
+  const withCover = (over: Partial<KBookmark> = {}) => bm("a", { coverKey: "banner:1", ...over });
+
+  test("a book on the shelf without a cover gets one", () => {
+    const actions = plan(
+      input({ bookmarks: [withCover()], books: [book("h")], links: [link("a", "h")] }),
+    );
+    expect(actions).toEqual([{ kind: "cover", bookmarkId: "a", bookHash: "h" }]);
+  });
+
+  test("a current cover is left alone; a new preview image replaces it", () => {
+    const current = link("a", "h", { coverKey: "banner:1" });
+    expect(plan(input({ bookmarks: [withCover()], books: [book("h")], links: [current] }))).toEqual(
+      [],
+    );
+    expect(
+      plan(
+        input({
+          bookmarks: [withCover({ coverKey: "banner:2" })],
+          books: [book("h")],
+          links: [current],
+        }),
+      ),
+    ).toEqual([{ kind: "cover", bookmarkId: "a", bookHash: "h" }]);
+  });
+
+  test("a bookmark whose cover is not known this pass gets no cover action", () => {
+    expect(
+      plan(input({ bookmarks: [bm("a")], books: [book("h")], links: [link("a", "h")] })),
+    ).toEqual([]);
+  });
+
+  test("books leaving the shelf or being replaced get no cover", () => {
+    const cases: PlanInput[] = [
+      input({
+        bookmarks: [withCover({ state: "archived" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+      input({
+        bookmarks: [withCover()],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+      }),
+      input({
+        bookmarks: [withCover()],
+        books: [book("h", { deletedAt: 5 })],
+        links: [link("a", "h")],
+      }),
+      input({
+        bookmarks: [withCover({ contentKey: "k-new" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    ];
+    for (const c of cases) expect(plan(c).some((a) => a.kind === "cover")).toBe(false);
+  });
+
+  test("covers come after every book action, so the upload cap serves new books first", () => {
+    const actions = plan(
+      input({
+        bookmarks: [withCover(), bm("b", { coverKey: "banner:2" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["upload", "cover"]);
+  });
+});
+
 /** Applies actions the way the executor will, so a second plan can be checked. */
 function apply(s: PlanInput, actions: Action[]): PlanInput {
   const next = structuredClone(s);
@@ -324,10 +394,16 @@ function apply(s: PlanInput, actions: Action[]): PlanInput {
         next.books.push(book(hash));
         next.links = next.links.filter((l) => l.bookmarkId !== a.bookmarkId);
         next.links.push(
-          link(a.bookmarkId, hash, { contentKey: byId(a.bookmarkId).contentKey ?? "" }),
+          link(a.bookmarkId, hash, {
+            contentKey: byId(a.bookmarkId).contentKey ?? "",
+            coverKey: byId(a.bookmarkId).coverKey ?? null,
+          }),
         );
         break;
       }
+      case "cover":
+        (linkOf(a.bookmarkId) as BookLink).coverKey = byId(a.bookmarkId).coverKey ?? null;
+        break;
       case "tombstone": {
         const b = next.books.find((x) => x.hash === a.bookHash);
         if (b && a.pushDelete) b.deletedAt = 1;
@@ -373,6 +449,15 @@ describe("plan: idempotent", () => {
       bookmarks: [bm("a", { state: "archived" }), bm("b"), bm("c", { contentKey: "k-new" })],
       books: [book("ha"), book("hb", { deletedAt: 2 }), book("hc")],
       links: [link("a", "ha"), link("b", "hb"), link("c", "hc")],
+    }),
+    "cover backfill beside new uploads": input({
+      bookmarks: [
+        bm("a", { coverKey: "banner:1" }),
+        bm("b", { coverKey: "title:x" }),
+        bm("c", { coverKey: "banner:3" }),
+      ],
+      books: [book("ha"), book("hb")],
+      links: [link("a", "ha"), link("b", "hb", { coverKey: "title:old" })],
     }),
   };
   for (const [name, s] of Object.entries(states)) {

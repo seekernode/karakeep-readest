@@ -80,6 +80,13 @@ export class State {
         at  INTEGER NOT NULL
       );
     `);
+    // Added with covers; a database from before gets the column with every
+    // link uncovered, so the next passes backfill them.
+    const cols = this.db
+      .query<{ name: string }, []>("PRAGMA table_info(links)")
+      .all()
+      .map((c) => c.name);
+    if (!cols.includes("cover_key")) this.db.exec("ALTER TABLE links ADD COLUMN cover_key TEXT");
   }
 
   close(): void {
@@ -94,27 +101,40 @@ export class State {
   links(): BookLink[] {
     return this.db
       .query<
-        { bookmark_id: string; book_hash: string; content_key: string; tombstoned: number },
+        {
+          bookmark_id: string;
+          book_hash: string;
+          content_key: string;
+          tombstoned: number;
+          cover_key: string | null;
+        },
         []
-      >("SELECT bookmark_id, book_hash, content_key, tombstoned FROM links")
+      >("SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key FROM links")
       .all()
       .map((r) => ({
         bookmarkId: r.bookmark_id,
         bookHash: r.book_hash,
         contentKey: r.content_key,
         tombstoned: r.tombstoned === 1,
+        coverKey: r.cover_key,
       }));
   }
 
   putLink(l: BookLink, now: number): void {
     this.db
       .query(
-        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (bookmark_id) DO UPDATE SET
-           book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5`,
+           book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6`,
       )
-      .run(l.bookmarkId, l.bookHash, l.contentKey, l.tombstoned ? 1 : 0, now);
+      .run(l.bookmarkId, l.bookHash, l.contentKey, l.tombstoned ? 1 : 0, now, l.coverKey ?? null);
+  }
+
+  setCoverKey(bookmarkId: string, coverKey: string, now: number): void {
+    this.db
+      .query("UPDATE links SET cover_key = ?2, updated_at = ?3 WHERE bookmark_id = ?1")
+      .run(bookmarkId, coverKey, now);
   }
 
   setTombstoned(bookmarkId: string, tombstoned: boolean, now: number): void {
@@ -194,9 +214,9 @@ export class State {
       .query<{ note_id: string }, [string]>("SELECT note_id FROM highlights WHERE bookmark_id = ?1")
       .all(bookmarkId)
       .map((r) => `note:${r.note_id}`);
-    let m = this.db
-      .query("DELETE FROM errors WHERE key = ?1")
-      .run(`bookmark:${bookmarkId}`).changes;
+    let m = 0;
+    for (const k of [`bookmark:${bookmarkId}`, `cover:${bookmarkId}`])
+      m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
     for (const k of noteKeys)
       m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
     return n + m;

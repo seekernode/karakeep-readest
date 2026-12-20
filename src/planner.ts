@@ -12,6 +12,8 @@ export interface KBookmark {
   state: "unarchived" | "archived" | "deleted";
   /** Version of the article (see `contentKey`); null when there is nothing to read. */
   contentKey: string | null;
+  /** The cover the book should have (see `coverKey`); absent when not known this pass. */
+  coverKey?: string | null;
 }
 
 export interface RBook {
@@ -39,6 +41,8 @@ export interface BookLink {
   contentKey: string;
   /** The book is deleted in Readest and the bridge has acted on it. */
   tombstoned: boolean;
+  /** The cover last uploaded for the book; null when it has none yet. */
+  coverKey?: string | null;
 }
 
 /** A Karakeep highlight the bridge created from a Readest note. */
@@ -67,7 +71,8 @@ export type Action =
   | { kind: "resurrect"; bookmarkId: string; bookHash: string; readingStatus: ReadingStatus }
   | { kind: "archive"; bookmarkId: string; reason: "finished" | "deleted-in-readest" }
   | { kind: "create-highlight"; bookmarkId: string; note: RNote }
-  | { kind: "delete-highlight"; noteId: string; highlightId: string };
+  | { kind: "delete-highlight"; noteId: string; highlightId: string }
+  | { kind: "cover"; bookmarkId: string; bookHash: string };
 
 const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
 
@@ -106,6 +111,7 @@ export function plan(s: PlanInput): Action[] {
   }
 
   const bookActions: Action[] = [];
+  const coverActions: Action[] = [];
   const ids = [...new Set([...bookmarks.keys(), ...links.keys()])].sort();
   for (const id of ids) {
     const b = bookmarks.get(id);
@@ -157,9 +163,13 @@ export function plan(s: PlanInput): Action[] {
     }
     const recrawled = b.contentKey !== null && b.contentKey !== l.contentKey;
     const highlighted = liveNotesByHash.has(l.bookHash) || bookmarksWithHighlights.has(id);
-    if (recrawled && !highlighted)
+    if (recrawled && !highlighted) {
       bookActions.push({ kind: "replace", bookmarkId: id, oldHash: l.bookHash });
+      continue;
+    }
+    if (b.coverKey && b.coverKey !== (l.coverKey ?? null))
+      coverActions.push({ kind: "cover", bookmarkId: id, bookHash: l.bookHash });
   }
 
-  return [...highlightActions, ...bookActions];
+  return [...highlightActions, ...bookActions, ...coverActions];
 }

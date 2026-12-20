@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { KarakeepBookmark } from "./article";
+import { imageType } from "./cover";
+import { partialMD5 } from "./fingerprint";
 import type { Karakeep, NewHighlight } from "./karakeep";
 import { karakeepText } from "./locate";
 import type { RNote } from "./planner";
@@ -15,6 +17,7 @@ const ARTICLE =
 class FakeKarakeep implements Karakeep {
   bookmarks = new Map<string, KarakeepBookmark>();
   highlights = new Map<string, NewHighlight>();
+  assets = new Map<string, Uint8Array>();
   failArchive = false;
   private nextId = 1;
 
@@ -41,7 +44,22 @@ class FakeKarakeep implements Karakeep {
     return b ? structuredClone(b) : null;
   }
   async getAssetText(): Promise<string> {
-    throw new Error("no assets in this fake");
+    throw new Error("no article assets in this fake");
+  }
+  async getAssetBytes(id: string, maxBytes: number) {
+    const bytes = this.assets.get(id);
+    if (!bytes) throw new Error("404");
+    if (bytes.length > maxBytes) throw new Error("over the limit");
+    return bytes;
+  }
+  /** Gives a bookmark a preview image, as Karakeep's crawler does. */
+  addBanner(bookmarkId: string, assetId: string, bytes: Uint8Array) {
+    const b = this.bookmarks.get(bookmarkId) as KarakeepBookmark;
+    b.assets = [
+      ...(b.assets ?? []).filter((a) => a.assetType !== "bannerImage"),
+      { id: assetId, assetType: "bannerImage", size: bytes.length },
+    ];
+    this.assets.set(assetId, bytes);
   }
   async setArchived(id: string, archived: boolean) {
     if (this.failArchive) throw new Error("karakeep unavailable");
@@ -64,7 +82,9 @@ class FakeReadest implements Readest {
   books = new Map<string, ReadestBook>();
   files = new Map<string, Uint8Array>();
   notes = new Map<string, RNote>();
+  covers = new Map<string, Uint8Array>();
   failUpload = false;
+  failCover = false;
   async ping() {}
   async pullBooks() {
     return [...this.books.values()].map((b) => structuredClone(b));
@@ -78,6 +98,10 @@ class FakeReadest implements Readest {
   async uploadBook(hash: string, ext: string, bytes: Uint8Array) {
     if (this.failUpload) throw new Error("storage unavailable");
     this.files.set(`${hash}.${ext}`, bytes);
+  }
+  async uploadCover(hash: string, bytes: Uint8Array) {
+    if (this.failCover) throw new Error("storage unavailable");
+    this.covers.set(hash, bytes);
   }
   addNote(id: string, bookHash: string, text: string, over: Partial<RNote> = {}) {
     this.notes.set(id, {
@@ -245,6 +269,97 @@ describe("sync: books", () => {
     expect(report.planned).toHaveLength(1);
     expect(r.books.size).toBe(0);
     expect(state.links()).toEqual([]);
+  });
+});
+
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+
+describe("sync: covers", () => {
+  test("a new book gets the article's preview image as its cover, advertised on the book", async () => {
+    k.add("a");
+    k.addBanner("a", "img-a", JPEG);
+    await sync();
+    const hash = hashOf("a");
+    expect(r.covers.get(hash)).toEqual(JPEG);
+    expect(bookOf("a").coverHash).toBe(partialMD5(JPEG));
+    expect(bookOf("a").coverUpdatedAt).toBeGreaterThan(0);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("an article without a preview image gets a title cover", async () => {
+    k.add("a");
+    await sync();
+    const cover = r.covers.get(hashOf("a")) as Uint8Array;
+    expect(imageType(cover)).toBe("png");
+    expect(bookOf("a").coverHash).toBe(partialMD5(cover));
+  });
+
+  test("a preview image that cannot be fetched still leaves the book with a cover", async () => {
+    k.add("a");
+    k.addBanner("a", "img-a", JPEG);
+    k.assets.delete("img-a");
+    const report = await sync();
+    expect(report.failed).toEqual([]);
+    expect(r.files.size).toBe(1);
+    expect(imageType(r.covers.get(hashOf("a")) as Uint8Array)).toBe("png");
+  });
+
+  test("a failed cover upload never blocks the book and is retried on a later pass", async () => {
+    k.add("a");
+    r.failCover = true;
+    const first = await sync();
+    expect(first.failed).toEqual([]);
+    expect(bookOf("a").uploadedAt).toBeGreaterThan(0);
+    expect(bookOf("a").coverHash ?? null).toBeNull();
+    r.failCover = false;
+    const second = await sync();
+    expect(second.planned.map((a) => a.kind)).toEqual(["cover"]);
+    expect(r.covers.has(hashOf("a"))).toBe(true);
+  });
+
+  test("books from before covers get one without being re-uploaded", async () => {
+    k.add("a");
+    await sync();
+    const hash = hashOf("a");
+    // As a link from before covers: no cover recorded, none in Readest.
+    state.putLink({ ...state.links()[0], coverKey: null } as never, 1);
+    r.covers.clear();
+    r.books.set(hash, { ...bookOf("a"), coverHash: null, coverUpdatedAt: null, progress: [3, 9] });
+    const filesBefore = [...r.files.keys()];
+    k.addBanner("a", "img-a", JPEG);
+
+    const report = await sync();
+    expect(report.planned.map((a) => a.kind)).toEqual(["cover"]);
+    expect(hashOf("a")).toBe(hash);
+    expect([...r.files.keys()]).toEqual(filesBefore);
+    expect(r.covers.get(hash)).toEqual(JPEG);
+    expect(r.books.get(hash)).toMatchObject({ coverHash: partialMD5(JPEG), progress: [3, 9] });
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("backfilled covers share the per-pass upload cap, after new books", async () => {
+    for (const id of ["a", "b", "c"]) k.add(id);
+    await sync();
+    for (const l of state.links()) state.putLink({ ...l, coverKey: null }, 1);
+    k.add("d");
+    deps.maxUploads = 2;
+    const report = await sync();
+    expect(report.planned.map((a) => a.kind)).toEqual(["upload", "cover", "cover", "cover"]);
+    expect(report.done).toBe(2);
+    expect(report.deferred).toBe(2);
+  });
+
+  test("a new preview image replaces the cover on the same book", async () => {
+    k.add("a");
+    k.addBanner("a", "img-1", JPEG);
+    await sync();
+    const hash = hashOf("a");
+    const next = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 9, 9]);
+    k.addBanner("a", "img-2", next);
+    await sync();
+    expect(hashOf("a")).toBe(hash);
+    expect(r.covers.get(hash)).toEqual(next);
+    expect(bookOf("a").coverHash).toBe(partialMD5(next));
   });
 });
 

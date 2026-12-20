@@ -1,5 +1,5 @@
 import type { KarakeepBookmark } from "./article";
-import { type Fetch, request } from "./http";
+import { type Fetch, readCapped, request } from "./http";
 
 export type HighlightColor = "yellow" | "red" | "green" | "blue";
 
@@ -28,6 +28,8 @@ export interface Karakeep {
   getBookmark(id: string): Promise<KarakeepBookmark | null>;
   /** The article HTML stored as a `linkHtmlContent` asset. */
   getAssetText(assetId: string): Promise<string>;
+  /** An asset's bytes; fails past `maxBytes` or when the download is slow. */
+  getAssetBytes(assetId: string, maxBytes: number): Promise<Uint8Array>;
   setArchived(id: string, archived: boolean): Promise<void>;
   listHighlights(bookmarkId: string): Promise<Highlight[]>;
   createHighlight(h: NewHighlight): Promise<{ id: string }>;
@@ -36,11 +38,28 @@ export interface Karakeep {
 }
 
 const PAGE_SIZE = 50;
+// Covers are optional: a slow image server must not hold up a pass.
+const ASSET_BYTES_TIMEOUT_MS = 20_000;
 
 export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = fetch): Karakeep {
   const api = `${baseUrl}/api/v1`;
   const auth = { Authorization: `Bearer ${apiKey}` };
   const json = { ...auth, "Content-Type": "application/json" };
+
+  async function asset(assetId: string, timeoutMs?: number): Promise<Response> {
+    // A 307 points at a presigned URL that must be fetched without Karakeep credentials.
+    const res = await request(fetchFn, "GET", `${api}/assets/${encodeURIComponent(assetId)}`, {
+      headers: auth,
+      redirect: "manual",
+      allow: [301, 302, 303, 307, 308],
+      timeoutMs,
+    });
+    const location = res.headers.get("location");
+    if (res.status >= 300 && location) {
+      return request(fetchFn, "GET", new URL(location, api).href, { timeoutMs });
+    }
+    return res;
+  }
 
   return {
     async ping() {
@@ -80,18 +99,11 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
     },
 
     async getAssetText(assetId) {
-      // A 307 points at a presigned URL that must be fetched without Karakeep credentials.
-      const res = await request(fetchFn, "GET", `${api}/assets/${encodeURIComponent(assetId)}`, {
-        headers: auth,
-        redirect: "manual",
-        allow: [301, 302, 303, 307, 308],
-      });
-      const location = res.headers.get("location");
-      if (res.status >= 300 && location) {
-        const target = new URL(location, api).href;
-        return (await request(fetchFn, "GET", target)).text();
-      }
-      return res.text();
+      return (await asset(assetId)).text();
+    },
+
+    async getAssetBytes(assetId, maxBytes) {
+      return readCapped(await asset(assetId, ASSET_BYTES_TIMEOUT_MS), maxBytes);
     },
 
     async setArchived(id, archived) {

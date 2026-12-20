@@ -41,6 +41,8 @@ export interface Readest {
   pushBooks(books: ReadestBook[]): Promise<void>;
   /** Stores a book file under the key the server serves it from. */
   uploadBook(hash: string, ext: string, bytes: Uint8Array): Promise<void>;
+  /** Stores (or replaces) a book's cover, which the apps fetch as `cover.png`. */
+  uploadCover(hash: string, bytes: Uint8Array): Promise<void>;
 }
 
 type Row = Record<string, unknown>;
@@ -166,6 +168,19 @@ export function httpReadest(
     return body[type] ?? [];
   }
 
+  async function store(fileName: string, bookHash: string, bytes: Uint8Array): Promise<void> {
+    const res = await call("POST", "/storage/upload", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName, fileSize: bytes.length, bookHash }),
+    });
+    const { uploadUrl } = (await res.json()) as { uploadUrl: string };
+    await request(fetchFn, "PUT", uploadUrl, {
+      body: bytes,
+      headers: { "Content-Length": String(bytes.length) },
+      timeoutMs: 120_000,
+    });
+  }
+
   return {
     async ping() {
       const q = new URLSearchParams({
@@ -191,20 +206,10 @@ export function httpReadest(
       }
     },
     async uploadBook(hash, ext, bytes) {
-      const res = await call("POST", "/storage/upload", {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: `Readest/Books/${hash}/${hash}.${ext}`,
-          fileSize: bytes.length,
-          bookHash: hash,
-        }),
-      });
-      const { uploadUrl } = (await res.json()) as { uploadUrl: string };
-      await request(fetchFn, "PUT", uploadUrl, {
-        body: bytes,
-        headers: { "Content-Length": String(bytes.length) },
-        timeoutMs: 120_000,
-      });
+      await store(`Readest/Books/${hash}/${hash}.${ext}`, hash, bytes);
+    },
+    async uploadCover(hash, bytes) {
+      await store(`Readest/Books/${hash}/cover.png`, hash, bytes);
     },
   };
 }

@@ -27,6 +27,25 @@ produced by upstream's own function.
 The native apps name their own uploads `<safe title>.<ext>`; the server's download
 fallback accepts the `<hash>.<ext>` key the bridge uses.
 
+## Covers
+
+- Key `Readest/Books/<hash>/cover.png` (`utils/book.ts:64`), uploaded like a book file
+  with `bookHash`. Re-uploading the same key with a new size replaces it.
+- The name is fixed, the format is not: the apps decode covers by their header
+  (`app/reader/hooks/useAutoSaveBookCover.ts:53`), and readest-app itself writes
+  Audiobookshelf's JPEGs there (`services/audiobookshelf/librarySync.ts:221`). The bridge
+  stores JPEG, PNG, WebP or GIF bytes as they are and refuses anything else (SVG
+  included).
+- When an app downloads it (`app/library/hooks/useBooksSync.ts:250,320,379`,
+  `services/cloudService.ts:295` `downloadBookCovers`): a book new to that device always
+  gets its cover fetched. A book the device already holds is re-fetched only by
+  `needsCoverRefresh` (`app/library/utils/libraryUtils.ts:1302`): never fetched before
+  (`coverDownloadedAt` null), or the synced `coverHash` differs **and** the synced
+  `coverUpdatedAt` is newer. Opening a book stamps `coverDownloadedAt` even without a
+  cover (`hooks/useMakeBookAvailable.ts:57`), so a cover added later must come with a
+  new `coverHash` and `coverUpdatedAt`, or devices that opened the book never see it.
+- `coverHash` is `partialMD5` of the cover bytes (`services/bookService.ts:367`).
+
 ## `/api/sync`
 
 - Pull: `GET <API>/sync?since=<ms>&type=<books|notes|configs|>&book=<hash|>&meta_hash=`
@@ -52,6 +71,7 @@ Book record the bridge pushes:
 | `readingStatus` | `unread` on upload; the app sets `reading`/`finished` |
 | `createdAt`, `updatedAt`, `uploadedAt` | ms |
 | `deletedAt` | ms to tombstone; `null` with a newer `updatedAt` resurrects |
+| `coverHash`, `coverUpdatedAt` | `partialMD5` of the uploaded cover, now (see Covers) |
 
 Checked: after the web app opened the book, moved through it and pushed progress, the
 row's `metadata.karakeepId` was intact. `refreshBookMetadata` (`services/bookService.ts:1339`)

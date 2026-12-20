@@ -5,6 +5,8 @@
 // Needs docker and E2E_READEST_COMPOSE (see README, "End-to-end tests").
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
+import { imageType } from "../src/cover";
+import { partialMD5 } from "../src/fingerprint";
 import { httpReadest, type Readest, type ReadestBook } from "../src/readest";
 
 const READEST_COMPOSE = process.env.E2E_READEST_COMPOSE ?? "";
@@ -92,6 +94,7 @@ interface Bookmark {
   id: string;
   archived: boolean;
   content: { type: string; htmlContent?: string | null; crawlStatus?: string };
+  assets?: { id: string; assetType: string }[];
 }
 
 const getBookmark = async (id: string) =>
@@ -116,13 +119,37 @@ function sync(): string {
   throw new Error("sync lock never freed");
 }
 
-async function readestPush(payload: { books?: unknown[]; notes?: unknown[] }): Promise<void> {
+async function readestToken(): Promise<string> {
   const login = await fetch(`${readestUrl}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(RD_USER),
   });
-  const { access_token } = (await login.json()) as { access_token: string };
+  return ((await login.json()) as { access_token: string }).access_token;
+}
+
+/** A book's cover as a Readest app downloads it. */
+async function readestCover(hash: string): Promise<Uint8Array> {
+  const token = await readestToken();
+  const sub = JSON.parse(atob(token.split(".")[1] as string)).sub as string;
+  const q = new URLSearchParams({ fileKey: `${sub}/Readest/Books/${hash}/cover.png` });
+  const res = await fetch(`${readestUrl}/api/storage/download?${q}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`cover download URL: ${res.status} ${await res.text()}`);
+  // The URL names the server as the bridge container sees it; fetch it via the host port.
+  const url = new URL(((await res.json()) as { downloadUrl: string }).downloadUrl);
+  const file = await fetch(`${readestUrl}${url.pathname}${url.search}`);
+  if (!file.ok) throw new Error(`cover download: ${file.status}`);
+  return new Uint8Array(await file.arrayBuffer());
+}
+
+async function karakeepAsset(id: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await kk("GET", `/assets/${id}`)).arrayBuffer());
+}
+
+async function readestPush(payload: { books?: unknown[]; notes?: unknown[] }): Promise<void> {
+  const access_token = await readestToken();
   const res = await fetch(`${readestUrl}/api/sync`, {
     method: "POST",
     headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
@@ -211,6 +238,21 @@ describe("full cycle", () => {
     expect(book.deletedAt ?? null).toBeNull();
     expect(book.uploadedAt).toBeGreaterThan(0);
   }, 40_000);
+
+  test("the book's cover is the article's preview image", async () => {
+    const banner = await waitFor("banner stored", async () =>
+      (await getBookmark(bookmarkId)).assets?.find((a) => a.assetType === "bannerImage"),
+    );
+    // A banner stored after the first upload reaches the cover on the next pass.
+    sync();
+    const book = (await bookFor(bookmarkId)) as ReadestBook;
+    expect(book.hash).toBe(hash);
+    const cover = await readestCover(hash);
+    expect(cover).toEqual(await karakeepAsset(banner.id));
+    expect(imageType(cover)).not.toBeNull();
+    expect(book.coverHash).toBe(partialMD5(cover));
+    expect(book.coverUpdatedAt).toBeGreaterThan(0);
+  }, 70_000);
 
   test("a Readest highlight lands in Karakeep at the quote's offsets", async () => {
     const t = Date.now();
@@ -304,13 +346,26 @@ describe("full cycle", () => {
     expect((await bookFor(bookmarkId))?.deletedAt).toBeGreaterThan(0);
   });
 
-  test("deleting a book in Readest archives its bookmark", async () => {
-    const id = await saveLink("second.html");
-    await waitFor("second article crawled", async () => {
-      const b = await getBookmark(id);
+  let secondId = "";
+
+  test("an article without a preview image gets a title cover", async () => {
+    secondId = await saveLink("second.html");
+    const crawled = await waitFor("second article crawled", async () => {
+      const b = await getBookmark(secondId);
       return b.content.htmlContent ? b : null;
     });
+    expect(crawled.assets?.some((a) => a.assetType === "bannerImage")).toBe(false);
     sync();
+    const book = await waitFor("second book", () => bookFor(secondId));
+    const cover = await readestCover(book.hash);
+    expect(imageType(cover)).toBe("png");
+    const view = new DataView(cover.buffer, cover.byteOffset);
+    expect([view.getUint32(16), view.getUint32(20)]).toEqual([600, 900]);
+    expect(book.coverHash).toBe(partialMD5(cover));
+  }, 60_000);
+
+  test("deleting a book in Readest archives its bookmark", async () => {
+    const id = secondId;
     const book = await waitFor("second book", () => bookFor(id));
     const t = Date.now();
     await readestPush({ books: [{ ...book, deletedAt: t, updatedAt: t }] });

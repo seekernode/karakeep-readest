@@ -11,9 +11,11 @@ export interface KarakeepBookmark {
     url?: string | null;
     title?: string | null;
     author?: string | null;
+    publisher?: string | null;
     htmlContent?: string | null;
   };
-  assets?: Array<{ id: string; assetType: string }>;
+  /** `size` is in bytes, as Karakeep stored the asset. */
+  assets?: Array<{ id: string; assetType: string; size?: number }>;
 }
 
 export type ArticleSource =
@@ -44,6 +46,11 @@ export function contentKey(b: KarakeepBookmark): string | null {
   if (src.kind === "inline") return `md5:${md5(src.html)}`;
   if (src.kind === "asset") return `asset:${src.assetId}`;
   return null;
+}
+
+/** The title a bookmark's book carries: the user's rename, else the page's, else its URL. */
+export function bookTitle(b: KarakeepBookmark): string {
+  return (b.title || b.content.title || b.content.url || "Untitled").trim();
 }
 
 export interface ArticleInput {

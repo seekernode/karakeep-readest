@@ -31,6 +31,15 @@ Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :101
   inline in every case checked. If `htmlContent` is empty while a `linkHtmlContent` asset
   exists, fetch the asset. A link with neither (failed crawl) is skipped.
 - `<img>` tags carry both `src` and `srcset`.
+- `content.publisher` is the site name the crawler found (may be null).
+
+## Preview image
+
+- The crawler stores the page's preview image (og:image) as an asset of type
+  `bannerImage`; `content.imageAssetId` names the same asset. The bookmark's `assets`
+  list gives each asset's `id`, `assetType` and `size` in bytes.
+- Fetched through `GET /assets/{id}` like any asset. Karakeep may re-encode it (WebP
+  seen) and serves it with its real `Content-Type`.
 
 ## Highlight offsets
 

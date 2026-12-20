@@ -5,6 +5,9 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
 
 - Every unarchived Karakeep link with readable content shows up in a **Karakeep** folder
   in your Readest library, as an HTML book with its images embedded.
+- Each book's cover is the article's preview image. An article without one gets a cover
+  with its title and site name, coloured by site. Books added before covers existed get
+  theirs on later passes, without being re-uploaded.
 - Highlights (and their notes) you make in Readest are added to the Karakeep bookmark at
   the same spot.
 - Marking a book Finished, or deleting it in Readest, archives the bookmark in Karakeep.
@@ -23,7 +26,8 @@ Status: under construction.
 3. `karakeep-readest doctor` checks both servers and your credentials.
 4. Run `karakeep-readest sync` every few minutes (cron, systemd timer, any scheduler).
 5. The first sync of a long reading list uploads `MAX_UPLOADS_PER_RUN` books per pass
-   (25 by default), so the folder fills in over several passes.
+   (25 by default), so the folder fills in over several passes. Covers count toward the
+   same limit, after new books.
 6. Optional: run `karakeep-readest serve` and add a Karakeep webhook (Settings >
    Webhooks) pointing at it, with the webhook secret as its token. Subscribe to
    `crawled` at least (plus `created`, `edited`, `deleted`): a new link has no text
@@ -60,4 +64,6 @@ called `readest` that:
 
 ## License
 
-AGPL-3.0. The book fingerprint is ported from Readest, which is AGPL-3.0.
+AGPL-3.0. The book fingerprint is ported from Readest, which is AGPL-3.0. Title covers
+are set in DejaVu Sans Bold, bundled unmodified under its own license
+(`assets/fonts/LICENSE-DejaVu.txt`).

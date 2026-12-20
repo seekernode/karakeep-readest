@@ -1,4 +1,8 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { State } from "./state";
 
 test("run lock: held by a live process, taken over when stale or its holder is gone", () => {
@@ -20,9 +24,43 @@ test("errors count attempts and resync clears one bookmark's failures only", () 
   s.recordError("bookmark:a", "upload", "boom", 1);
   s.recordError("bookmark:a", "upload", "boom", 2);
   s.recordError("bookmark:b", "upload", "boom", 3);
+  s.recordError("cover:a", "cover", "boom", 3);
   s.putNoteFailure({ noteId: "n1", bookmarkId: "a", reason: "not-found", at: 4 });
   expect(s.errors().find((e) => e.key === "bookmark:a")?.attempts).toBe(2);
   s.clearFailures("a");
   expect(s.errors().map((e) => e.key)).toEqual(["bookmark:b"]);
   expect(s.noteFailures()).toEqual([]);
+});
+
+test("a database from before covers keeps its links and gains an empty cover column", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kr-state-"));
+  try {
+    const path = join(dir, "state.db");
+    const old = new Database(path, { create: true });
+    old.exec(`CREATE TABLE links (
+      bookmark_id TEXT PRIMARY KEY, book_hash TEXT NOT NULL, content_key TEXT NOT NULL,
+      tombstoned INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+      INSERT INTO links VALUES ('a', 'h', 'k', 0, 1);`);
+    old.close();
+
+    const s = new State(path);
+    expect(s.links()).toEqual([
+      { bookmarkId: "a", bookHash: "h", contentKey: "k", tombstoned: false, coverKey: null },
+    ]);
+    s.setCoverKey("a", "banner:1", 2);
+    s.close();
+    expect(new State(path).links()[0]?.coverKey).toBe("banner:1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("re-linking a bookmark to a new book clears a cover it did not bring", () => {
+  const s = new State(":memory:");
+  s.putLink(
+    { bookmarkId: "a", bookHash: "h1", contentKey: "k", tombstoned: false, coverKey: "c" },
+    1,
+  );
+  s.putLink({ bookmarkId: "a", bookHash: "h2", contentKey: "k2", tombstoned: false }, 2);
+  expect(s.links()[0]?.coverKey).toBeNull();
 });

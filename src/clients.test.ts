@@ -60,6 +60,31 @@ describe("karakeep client", () => {
     expect(calls[1]?.headers.authorization).toBeUndefined();
   });
 
+  test("asset bytes stop at the size cap, whether the size is declared or not", async () => {
+    const big = new Uint8Array(64);
+    const declared = fakeFetch(() => new Response(big, { headers: { "content-length": "64" } }));
+    const undeclared = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(ctrl) {
+              for (let i = 0; i < 8; i++) ctrl.enqueue(new Uint8Array(16));
+              ctrl.close();
+            },
+          }),
+        ),
+    );
+    for (const { fetch } of [declared, undeclared]) {
+      const client = httpKarakeep("https://k.example.com", "key", fetch);
+      expect(await client.getAssetBytes("as1", 32).catch((e: Error) => e.message)).toContain(
+        "limit",
+      );
+      expect((await client.getAssetBytes("as1", 1024)).length).toBe(
+        fetch === declared.fetch ? 64 : 128,
+      );
+    }
+  });
+
   test("errors carry no credentials", async () => {
     const { fetch } = fakeFetch(() => new Response("bad token=abc123", { status: 500 }));
     const err = await httpKarakeep("https://k.example.com", "key", fetch)
@@ -134,6 +159,25 @@ describe("readest client", () => {
     });
     expect(calls[2]?.method).toBe("PUT");
     expect(calls[2]?.headers.authorization).toBeUndefined();
+  });
+
+  test("a cover goes to the key the apps download it from", async () => {
+    const { fetch, calls } = fakeFetch((c) => {
+      if (c.url.includes("/auth/v1/token")) return json({ access_token: "tok" });
+      if (c.url.endsWith("/api/storage/upload"))
+        return json({ uploadUrl: "https://s3.example.com/put?sig=1", fileKey: "k" });
+      return new Response(null, { status: 200 });
+    });
+    await httpReadest("https://r.example.com", auth, fetch).uploadCover(
+      "abc",
+      new Uint8Array([1, 2]),
+    );
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
+      fileName: "Readest/Books/abc/cover.png",
+      fileSize: 2,
+      bookHash: "abc",
+    });
+    expect(calls[2]?.method).toBe("PUT");
   });
 
   test("a pulled row becomes a push record with ms timestamps and parsed metadata", () => {

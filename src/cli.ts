@@ -76,8 +76,10 @@ async function lockedSync(d: SyncDeps, dryRun: boolean): Promise<boolean> {
 function status(state: State): void {
   const links = state.links();
   const live = links.filter((l) => !l.tombstoned).length;
+  const covered = links.filter((l) => !l.tombstoned && l.coverKey).length;
   const out: string[] = [
     `books: ${live} on the shelf, ${links.length - live} removed`,
+    `covers: ${covered} of ${live} books on the shelf`,
     `highlights sent to Karakeep: ${state.highlights().length}`,
   ];
   const last = state.lastRun();
