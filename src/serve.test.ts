@@ -20,6 +20,22 @@ describe("webhook handler", () => {
     expect(fired).toBe(1);
   });
 
+  test("webhook off: an authorised call is accepted and ignored, a bad one still refused", () => {
+    let fired = 0;
+    let on = false;
+    const handle = webhookHandler(
+      "s3cret",
+      () => fired++,
+      () => on,
+    );
+    expect(handle(post("Bearer wrong!")).status).toBe(401);
+    expect(handle(post("Bearer s3cret")).status).toBe(204);
+    expect(fired).toBe(0);
+    on = true;
+    expect(handle(post("Bearer s3cret")).status).toBe(202);
+    expect(fired).toBe(1);
+  });
+
   test("other paths and methods do nothing", () => {
     let fired = 0;
     const handle = webhookHandler("s3cret", () => fired++);

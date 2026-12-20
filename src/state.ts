@@ -74,6 +74,11 @@ export class State {
         errors      INTEGER NOT NULL DEFAULT 0,
         summary     TEXT NOT NULL DEFAULT ''
       );
+      CREATE TABLE IF NOT EXISTS settings (
+        name       TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS lock (
         id  INTEGER PRIMARY KEY CHECK (id = 1),
         pid INTEGER NOT NULL,
@@ -220,6 +225,28 @@ export class State {
     for (const k of noteKeys)
       m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
     return n + m;
+  }
+
+  /** Setting values stored with `settings set`; they override the env (see settings.ts). */
+  storedSettings(): Record<string, string> {
+    const rows = this.db
+      .query<{ name: string; value: string }, []>("SELECT name, value FROM settings")
+      .all();
+    return Object.fromEntries(rows.map((r) => [r.name, r.value]));
+  }
+
+  setSetting(name: string, value: string, now: number): void {
+    this.db
+      .query(
+        `INSERT INTO settings (name, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET value = ?2, updated_at = ?3`,
+      )
+      .run(name, value, now);
+  }
+
+  /** True when a stored value was removed. */
+  unsetSetting(name: string): boolean {
+    return this.db.query("DELETE FROM settings WHERE name = ?1").run(name).changes > 0;
   }
 
   startRun(now: number, dryRun: boolean): number {

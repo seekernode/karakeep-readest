@@ -44,7 +44,36 @@ Status: under construction.
 | `status` | books on the shelf, highlights sent, highlights that could not be placed, items with errors, the last pass |
 | `resync <bookmarkId\|--all>` | forget recorded failures so the next sync retries them |
 | `rebuild [--dry-run]` | recreate the state database from both servers |
-| `doctor` | check configuration, both servers, the state database and the webhook secret |
+| `doctor` | check configuration, both servers, the state database, stored settings and the webhook secret |
+| `settings [set <name> <value> \| unset <name>]` | show or change the feature switches (see Settings) |
+
+## Settings
+
+Every feature is a switch, and turning one off leaves the others working. Each has a
+default, an env value (`KR_<NAME>`, e.g. `KR_COVERS=off`) that replaces it, and a value
+stored in the state database that replaces both:
+
+```
+karakeep-readest settings                    # every switch, its value and where it comes from
+karakeep-readest settings set covers off     # stored; the next sync follows it, no restart
+karakeep-readest settings unset covers       # back to the env value or the default
+```
+
+| Setting | Default | Off means |
+|---|---|---|
+| `articles` | on | no new books, no re-uploads after a recrawl, nothing removed or brought back when you archive or unarchive in Karakeep. Books already on the shelf stay |
+| `archive_on_finish` | on | finishing or deleting a book in Readest leaves the bookmark unarchived. A finished book stays on the shelf; a deleted one stays deleted |
+| `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
+| `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
+| `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
+
+`status` lists the switches that are off. A stored value that no longer parses is
+ignored, with a line in `status` and `doctor`; a bad env value stops the command.
+
+Not built: highlights from Karakeep into Readest. Placing a Karakeep highlight in the
+book needs its position mapped to a Readest location, the reverse of `locate`. It would
+be a `highlights_from_karakeep` switch beside `highlights_to_karakeep`, planning its own
+actions from Karakeep's highlight list.
 
 ## End-to-end tests
 

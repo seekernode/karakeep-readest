@@ -61,7 +61,24 @@ export interface PlanInput {
   highlights: HighlightLink[];
   /** Notes whose quote could not be located; skipped until a resync clears them. */
   failedNotes: string[];
+  /** Feature switches (see settings.ts); all on when absent. */
+  modules?: Partial<Modules>;
 }
+
+/** The settings the planner reads; each one gates its own actions only. */
+export interface Modules {
+  articles: boolean;
+  archiveOnFinish: boolean;
+  highlightsToKarakeep: boolean;
+  covers: boolean;
+}
+
+const ALL_ON: Modules = {
+  articles: true,
+  archiveOnFinish: true,
+  highlightsToKarakeep: true,
+  covers: true,
+};
 
 export type Action =
   | { kind: "upload"; bookmarkId: string }
@@ -83,9 +100,14 @@ export function plan(s: PlanInput): Action[] {
   const linkByHash = byKey(s.links, (l) => l.bookHash);
   const highlights = byKey(s.highlights, (h) => h.noteId);
   const failed = new Set(s.failedNotes);
+  const m: Modules = { ...ALL_ON, ...s.modules };
 
   const highlightNotes = s.notes.filter(
-    (n) => n.type === "annotation" && (n.text ?? "").trim() !== "" && linkByHash.has(n.bookHash),
+    (n) =>
+      m.highlightsToKarakeep &&
+      n.type === "annotation" &&
+      (n.text ?? "").trim() !== "" &&
+      linkByHash.has(n.bookHash),
   );
   const liveNotesByHash = new Set(
     highlightNotes.filter((n) => !n.deletedAt).map((n) => n.bookHash),
@@ -118,7 +140,7 @@ export function plan(s: PlanInput): Action[] {
     const l = links.get(id);
     if (!b) continue; // linked, but its Karakeep state is unknown this pass: do nothing
     if (!l) {
-      if (b.state === "unarchived" && b.contentKey)
+      if (m.articles && b.state === "unarchived" && b.contentKey)
         bookActions.push({ kind: "upload", bookmarkId: id });
       continue;
     }
@@ -131,16 +153,21 @@ export function plan(s: PlanInput): Action[] {
     });
 
     if (b.state !== "unarchived") {
-      if (book && !book.deletedAt) bookActions.push(tombstone(true));
-      else if (book && !l.tombstoned) bookActions.push(tombstone(false));
+      if (book && !book.deletedAt) {
+        if (m.articles) bookActions.push(tombstone(true));
+      } else if (book && !l.tombstoned) {
+        // Bookkeeping only: the book is already gone from Readest.
+        bookActions.push(tombstone(false));
+      }
       continue;
     }
     if (!book) {
-      if (b.contentKey) bookActions.push({ kind: "upload", bookmarkId: id });
+      if (m.articles && b.contentKey) bookActions.push({ kind: "upload", bookmarkId: id });
       continue;
     }
     if (book.deletedAt) {
       if (l.tombstoned) {
+        if (!m.articles) continue;
         const status =
           book.readingStatus === "finished" ? "unread" : (book.readingStatus ?? "unread");
         bookActions.push({
@@ -149,25 +176,28 @@ export function plan(s: PlanInput): Action[] {
           bookHash: l.bookHash,
           readingStatus: status,
         });
-      } else {
+      } else if (m.archiveOnFinish) {
         bookActions.push(
           { kind: "archive", bookmarkId: id, reason: "deleted-in-readest" },
           tombstone(false),
         );
       }
+      // With archive_on_finish off, a book deleted in Readest stays deleted and
+      // its link untombstoned, so no resurrect brings it back.
       continue;
     }
     if (book.readingStatus === "finished") {
-      bookActions.push({ kind: "archive", bookmarkId: id, reason: "finished" }, tombstone(true));
+      if (m.archiveOnFinish)
+        bookActions.push({ kind: "archive", bookmarkId: id, reason: "finished" }, tombstone(true));
       continue;
     }
     const recrawled = b.contentKey !== null && b.contentKey !== l.contentKey;
     const highlighted = liveNotesByHash.has(l.bookHash) || bookmarksWithHighlights.has(id);
-    if (recrawled && !highlighted) {
+    if (m.articles && recrawled && !highlighted) {
       bookActions.push({ kind: "replace", bookmarkId: id, oldHash: l.bookHash });
       continue;
     }
-    if (b.coverKey && b.coverKey !== (l.coverKey ?? null))
+    if (m.covers && b.coverKey && b.coverKey !== (l.coverKey ?? null))
       coverActions.push({ kind: "cover", bookmarkId: id, bookHash: l.bookHash });
   }
 

@@ -4,7 +4,11 @@ import { timingSafeEqual } from "node:crypto";
  * The webhook endpoint. All a valid call can do is ask for a sync sooner;
  * the body is ignored, because `sync` reconciles from both servers' state.
  */
-export function webhookHandler(secret: string, trigger: () => void) {
+export function webhookHandler(
+  secret: string,
+  trigger: () => void,
+  enabled: () => boolean = () => true,
+) {
   const expected = Buffer.from(`Bearer ${secret}`);
   return (req: Request): Response => {
     const path = new URL(req.url).pathname;
@@ -16,6 +20,8 @@ export function webhookHandler(secret: string, trigger: () => void) {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       return new Response("unauthorized\n", { status: 401 });
     }
+    // Off: accepted and ignored, so Karakeep does not log failures or retry.
+    if (!enabled()) return new Response(null, { status: 204 });
     trigger();
     return new Response(null, { status: 202 });
   };

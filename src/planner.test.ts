@@ -468,3 +468,91 @@ describe("plan: idempotent", () => {
     });
   }
 });
+
+// Each switch silences its own actions and leaves every other row alone.
+describe("plan: module switches", () => {
+  test("articles off: nothing is uploaded, replaced, resurrected or removed", () => {
+    const actions = plan(
+      input({
+        bookmarks: [
+          bm("new"),
+          bm("recrawled", { contentKey: "k2" }),
+          bm("back"),
+          bm("gone", { state: "archived" }),
+        ],
+        books: [book("h1"), book("h2", { deletedAt: 5 }), book("h3")],
+        links: [
+          link("recrawled", "h1"),
+          link("back", "h2", { tombstoned: true }),
+          link("gone", "h3"),
+        ],
+        modules: { articles: false },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("articles off: finishing a book still archives it", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h", { readingStatus: "finished" })],
+        links: [link("a", "h")],
+        modules: { articles: false },
+      }),
+    );
+    expect(actions.map((a) => a.kind)).toEqual(["archive", "tombstone"]);
+  });
+
+  test("archive_on_finish off: finished and deleted books leave Karakeep alone", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a"), bm("b")],
+        books: [book("ha", { readingStatus: "finished" }), book("hb", { deletedAt: 5 })],
+        links: [link("a", "ha"), link("b", "hb")],
+        modules: { archiveOnFinish: false },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("archive_on_finish off: archiving in Karakeep still removes the book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { state: "archived" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+        modules: { archiveOnFinish: false },
+      }),
+    );
+    expect(actions).toEqual([
+      { kind: "tombstone", bookmarkId: "a", bookHash: "h", pushDelete: true },
+    ]);
+  });
+
+  test("highlights_to_karakeep off: no highlight is created or deleted", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n1", "h"), note("n2", "h", { deletedAt: 5 })],
+        highlights: [{ noteId: "n2", highlightId: "x", bookmarkId: "a" }],
+        modules: { highlightsToKarakeep: false },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("covers off: no cover is planned, the rest still is", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { coverKey: "c1" }), bm("b")],
+        books: [book("h")],
+        links: [link("a", "h")],
+        modules: { covers: false },
+      }),
+    );
+    expect(actions).toEqual([{ kind: "upload", bookmarkId: "b" }]);
+  });
+});

@@ -6,6 +6,16 @@ import { httpReadest } from "./readest";
 import { rebuild } from "./rebuild";
 import { errorMessage } from "./redact";
 import { SyncTrigger, webhookHandler } from "./serve";
+import {
+  envKey,
+  formatValue,
+  isSettingName,
+  normalise,
+  resolveSettings,
+  SETTING_NAMES,
+  type Settings,
+  SPECS,
+} from "./settings";
 import { processAlive, State } from "./state";
 import { runSync, type SyncDeps, type SyncReport } from "./sync";
 
@@ -17,6 +27,9 @@ const USAGE = `karakeep-readest <command> [--dry-run]
   resync <bookmarkId|--all>  forget recorded failures so the next sync retries them
   rebuild                  recreate the state DB from both servers
   doctor                   check connectivity and credentials
+  settings                 show every feature switch, its value and where it comes from
+  settings set <name> <value>  store a value; the next sync follows it
+  settings unset <name>    drop the stored value, back to the env or the default
 
 Configuration comes from the environment; see .env.example.
 `;
@@ -25,6 +38,13 @@ Configuration comes from the environment; see .env.example.
 const LOCK_STALE_MS = 30 * 60 * 1000;
 
 const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+
+/** The effective settings for this moment; stored values that no longer parse are logged. */
+function currentSettings(state: State): Settings {
+  const r = resolveSettings(process.env, state.storedSettings());
+  for (const i of r.invalid) log(`ignoring stored setting ${i.name}=${i.value}: ${i.message}`);
+  return r.settings;
+}
 
 function deps(cfg: Config, state: State): SyncDeps {
   return {
@@ -41,6 +61,7 @@ function deps(cfg: Config, state: State): SyncDeps {
     log,
     groupName: cfg.groupName,
     maxUploads: cfg.maxUploadsPerRun,
+    settings: () => currentSettings(state),
   };
 }
 
@@ -82,6 +103,11 @@ function status(state: State): void {
     `covers: ${covered} of ${live} books on the shelf`,
     `highlights sent to Karakeep: ${state.highlights().length}`,
   ];
+  const r = resolveSettings(process.env, state.storedSettings());
+  const off = SETTING_NAMES.filter((n) => r.settings[SPECS[n].field] === false);
+  out.push(`modules off: ${off.length ? off.join(", ") : "none"}`);
+  for (const i of r.invalid)
+    out.push(`  ignored stored setting ${i.name}=${i.value}: ${i.message}`);
   const last = state.lastRun();
   out.push(
     last
@@ -127,6 +153,12 @@ async function doctor(): Promise<boolean> {
     d.state.db.exec("BEGIN IMMEDIATE; ROLLBACK;");
     return c.stateDb;
   });
+  await check("settings", () => {
+    const r = resolveSettings(process.env, d.state.storedSettings());
+    if (r.invalid.length)
+      throw new Error(r.invalid.map((i) => `${i.name}=${i.value}: ${i.message}`).join("; "));
+    return undefined;
+  });
   await check("webhook secret", () => {
     if (!c.webhookSecret)
       throw new Error("WEBHOOK_SECRET is not set; `serve` will refuse to start");
@@ -147,13 +179,53 @@ function serve(cfg: Config): void {
     30_000,
     (e) => log(`sync failed: ${errorMessage(e)}`),
   );
-  const handle = webhookHandler(cfg.webhookSecret, () => trigger.fire());
+  const handle = webhookHandler(
+    cfg.webhookSecret,
+    () => trigger.fire(),
+    () => currentSettings(d.state).webhook,
+  );
   const server = Bun.serve({
     hostname: cfg.listenHost,
     port: cfg.listenPort,
     fetch: handle,
   });
   log(`listening on ${server.hostname}:${server.port}`);
+}
+
+function settingsCommand(args: string[]): number {
+  const [verb, name, value] = args;
+  const state = new State(loadConfig().stateDb);
+  try {
+    if (verb === undefined) {
+      const r = resolveSettings(process.env, state.storedSettings());
+      for (const n of SETTING_NAMES) {
+        const v = formatValue(r.settings[SPECS[n].field]);
+        process.stdout.write(
+          `${n.padEnd(24)} ${v.padEnd(4)} ${r.sources[n].padEnd(8)} ${SPECS[n].help}\n`,
+        );
+      }
+      for (const i of r.invalid)
+        process.stdout.write(`ignored stored setting ${i.name}=${i.value}: ${i.message}\n`);
+      return 0;
+    }
+    if ((verb === "set" && value !== undefined) || (verb === "unset" && name !== undefined)) {
+      if (!name || !isSettingName(name)) {
+        process.stderr.write(`unknown setting '${name}'; one of: ${SETTING_NAMES.join(", ")}\n`);
+        return 2;
+      }
+      if (verb === "set") {
+        state.setSetting(name, normalise(name, value as string), Date.now());
+        log(`${name} = ${normalise(name, value as string)} (stored; overrides ${envKey(name)})`);
+      } else {
+        log(state.unsetSetting(name) ? `${name}: stored value dropped` : `${name}: nothing stored`);
+      }
+      return 0;
+    }
+    process.stderr.write("usage: karakeep-readest settings [set <name> <value> | unset <name>]\n");
+    return 2;
+  } finally {
+    state.close();
+  }
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -200,6 +272,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case "doctor":
       return (await doctor()) ? 0 : 1;
+    case "settings":
+      return settingsCommand(args.slice(1));
     case "serve":
       serve(loadConfig());
       return -1;

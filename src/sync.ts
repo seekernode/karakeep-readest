@@ -14,6 +14,7 @@ import { karakeepText, locate } from "./locate";
 import { type Action, type KBookmark, plan, type RNote } from "./planner";
 import type { Readest, ReadestBook } from "./readest";
 import { errorMessage } from "./redact";
+import { DEFAULT_SETTINGS, type Settings } from "./settings";
 import type { State } from "./state";
 
 export interface SyncDeps {
@@ -25,6 +26,8 @@ export interface SyncDeps {
   log: (line: string) => void;
   groupName: string;
   maxUploads: number;
+  /** Read once at the start of each pass; all modules on when absent. */
+  settings?: () => Settings;
 }
 
 export interface SyncReport {
@@ -81,6 +84,7 @@ export async function runSync(
   opts: { dryRun?: boolean } = {},
 ): Promise<SyncReport> {
   const { karakeep, readest, state, now, log } = deps;
+  const settings = deps.settings?.() ?? DEFAULT_SETTINGS;
 
   const unarchived = await karakeep.listUnarchived();
   const cache = new Map<string, KarakeepBookmark | null>(unarchived.map((b) => [b.id, b]));
@@ -126,6 +130,7 @@ export async function runSync(
     links,
     highlights: state.highlights(),
     failedNotes: state.noteFailures().map((f) => f.noteId),
+    modules: settings,
   });
 
   const attempts = new Map(state.errors().map((e) => [e.key, e.attempts]));
@@ -155,7 +160,7 @@ export async function runSync(
 
   const booksByHash = new Map(books.map((b) => [b.hash, b]));
   const texts = new Map<string, string>();
-  const ctx: Ctx = { deps, cache, booksByHash, texts };
+  const ctx: Ctx = { deps, settings, cache, booksByHash, texts };
   // An archive that failed must not be followed by its tombstone: the book
   // would vanish from Readest while the bookmark stays unarchived, and the
   // next pass would bring it back as unread.
@@ -182,6 +187,7 @@ export async function runSync(
 
 interface Ctx {
   deps: SyncDeps;
+  settings: Settings;
   cache: Map<string, KarakeepBookmark | null>;
   booksByHash: Map<string, ReadestBook>;
   texts: Map<string, string>;
@@ -281,10 +287,12 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
   await readest.uploadBook(hash, "html", built.bytes);
   // A book without a cover is still a book: a failed cover is left for a later pass.
   let cover: { key: string; fields: Partial<ReadestBook> } | null = null;
-  try {
-    cover = await uploadCover(ctx, b, hash);
-  } catch (e) {
-    ctx.deps.log(`cover ${b.id}: upload failed, retried on a later pass: ${errorMessage(e)}`);
+  if (ctx.settings.covers) {
+    try {
+      cover = await uploadCover(ctx, b, hash);
+    } catch (e) {
+      ctx.deps.log(`cover ${b.id}: upload failed, retried on a later pass: ${errorMessage(e)}`);
+    }
   }
 
   const t = now();

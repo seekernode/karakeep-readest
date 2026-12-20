@@ -6,6 +6,7 @@ import type { Karakeep, NewHighlight } from "./karakeep";
 import { karakeepText } from "./locate";
 import type { RNote } from "./planner";
 import type { Readest, ReadestBook } from "./readest";
+import { resolveSettings } from "./settings";
 import { State } from "./state";
 import { MAX_ATTEMPTS, runSync, type SyncDeps } from "./sync";
 
@@ -443,5 +444,57 @@ describe("rebuild", () => {
     );
     expect(state.highlights()).toEqual(before.highlights);
     expect((await sync()).planned).toEqual([]);
+  });
+});
+
+describe("sync: settings", () => {
+  beforeEach(() => {
+    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+  });
+
+  test("covers off: a new book has no cover; switching on backfills it without re-upload", async () => {
+    state.setSetting("covers", "off", 1);
+    k.add("a");
+    await sync();
+    const hash = hashOf("a");
+    expect(r.covers.size).toBe(0);
+    expect(bookOf("a").coverHash ?? null).toBeNull();
+    expect((await sync()).planned).toEqual([]);
+    state.unsetSetting("covers");
+    expect((await sync()).planned.map((a) => a.kind)).toEqual(["cover"]);
+    expect(hashOf("a")).toBe(hash);
+    expect(r.covers.has(hash)).toBe(true);
+  });
+
+  test("a stored change applies to the very next pass", async () => {
+    k.add("a");
+    await sync();
+    state.setSetting("archive_on_finish", "off", 1);
+    bookOf("a").readingStatus = "finished";
+    await sync();
+    expect(k.bookmarks.get("a")?.archived).toBe(false);
+    state.setSetting("archive_on_finish", "on", 2);
+    await sync();
+    expect(k.bookmarks.get("a")?.archived).toBe(true);
+  });
+
+  test("highlights_to_karakeep off: a highlight waits, and goes once switched on", async () => {
+    k.add("a");
+    await sync();
+    state.setSetting("highlights_to_karakeep", "off", 1);
+    r.addNote("n1", hashOf("a"), "The closing paragraph");
+    await sync();
+    expect(k.highlights.size).toBe(0);
+    state.unsetSetting("highlights_to_karakeep");
+    await sync();
+    expect(k.highlights.size).toBe(1);
+  });
+
+  test("articles off: a new bookmark waits, and arrives once switched on", async () => {
+    state.setSetting("articles", "off", 1);
+    k.add("a");
+    expect((await sync()).planned).toEqual([]);
+    state.unsetSetting("articles");
+    expect((await sync()).planned.map((a) => a.kind)).toEqual(["upload"]);
   });
 });
