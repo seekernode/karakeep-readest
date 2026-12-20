@@ -16,6 +16,7 @@ import {
   type Settings,
   SPECS,
 } from "./settings";
+import { planShelf, shelfMatches } from "./shelf";
 import { processAlive, State } from "./state";
 import { FILTER_HOLD_KEY, type FilterHold, runSync, type SyncDeps, type SyncReport } from "./sync";
 
@@ -27,6 +28,7 @@ const USAGE = `karakeep-readest <command> [--dry-run]
   resync <bookmarkId|--all>  forget recorded failures so the next sync retries them
   rebuild                  recreate the state DB from both servers
   doctor                   check connectivity and credentials
+  shelf                    add a Readest shelf showing the folder and its subfolders (once)
   settings                 show every feature switch, its value and where it comes from
   settings set <name> <value>  store a value; the next sync follows it
   settings unset <name>    drop the stored value, back to the env or the default
@@ -254,6 +256,35 @@ function settingsCommand(args: string[]): number {
   }
 }
 
+/** Creates the folder's shelf unless a live one with its name exists; never edits one. */
+async function shelf(cfg: Config, dryRun: boolean): Promise<void> {
+  const readest = httpReadest(cfg.readestUrl, {
+    authUrl: cfg.readestAuthUrl,
+    anonKey: cfg.readestAnonKey,
+    email: cfg.readestEmail,
+    password: cfg.readestPassword,
+  });
+  const plan = planShelf(await readest.pullShelves(), {
+    groupName: cfg.groupName,
+    userId: await readest.userId(),
+    now: Date.now(),
+    newId: () => crypto.randomUUID(),
+  });
+  if (plan.action === "exists") {
+    log(`shelf '${cfg.groupName}' already exists (${plan.id}); left as it is`);
+    return;
+  }
+  const books = (await readest.pullBooks()).filter(
+    (b) => !b.deletedAt && shelfMatches(plan.row, b.groupName),
+  );
+  if (dryRun) {
+    log(`would create shelf '${cfg.groupName}' (${books.length} books on it)`);
+    return;
+  }
+  await readest.pushShelf(plan.row);
+  log(`created shelf '${cfg.groupName}' (${plan.row.replica_id}, ${books.length} books on it)`);
+}
+
 async function main(argv: string[]): Promise<number> {
   const dryRun = argv.includes("--dry-run");
   const confirmFilter = argv.includes("--confirm-filter");
@@ -299,6 +330,9 @@ async function main(argv: string[]): Promise<number> {
     }
     case "doctor":
       return (await doctor()) ? 0 : 1;
+    case "shelf":
+      await shelf(loadConfig(), dryRun);
+      return 0;
     case "settings":
       return settingsCommand(args.slice(1));
     case "serve":

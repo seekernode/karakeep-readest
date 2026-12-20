@@ -542,6 +542,24 @@ describe("folders and tags", () => {
     bridgeCli("settings", "unset", "sync_query");
   }, 90_000);
 
+  test("the shelf command adds one Karakeep shelf the server accepts, once", async () => {
+    expect(bridgeCli("shelf")).toContain("created shelf 'Karakeep'");
+    expect(bridgeCli("shelf")).toContain("already exists");
+    const res = await fetch(`${readestUrl}/api/sync/replicas?kind=bookshelf`, {
+      headers: { Authorization: `Bearer ${await readestToken()}` },
+    });
+    const rows = (
+      (await res.json()) as {
+        rows: {
+          fields_jsonb: { definition?: { v?: { name?: string } }; position?: { v?: number } };
+        }[];
+      }
+    ).rows;
+    const mine = rows.filter((r) => r.fields_jsonb.definition?.v?.name === "Karakeep");
+    expect(mine).toHaveLength(1);
+    expect(mine[0]?.fields_jsonb.position?.v).toBe(768);
+  });
+
   test("no list was deleted, and a second pass changes nothing", async () => {
     const all = ((await (await kk("GET", "/lists")).json()) as { lists: { id: string }[] }).lists;
     expect(all.map((l) => l.id)).toEqual(

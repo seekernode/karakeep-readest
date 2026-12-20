@@ -1,5 +1,6 @@
 import { type Fetch, HttpError, request } from "./http";
 import type { ReadingStatus, RNote } from "./planner";
+import type { NewShelfRow, ShelfRow } from "./shelf";
 
 /**
  * A book as the Readest sync API takes it on push (camelCase, ms timestamps).
@@ -43,6 +44,14 @@ export interface Readest {
   uploadBook(hash: string, ext: string, bytes: Uint8Array): Promise<void>;
   /** Stores (or replaces) a book's cover, which the apps fetch as `cover.png`. */
   uploadCover(hash: string, bytes: Uint8Array): Promise<void>;
+}
+
+/** Shelf (`bookshelf` replica) calls, used only by the `shelf` command. */
+export interface ReadestShelves {
+  /** The signed-in account's id, which every pushed replica row must carry. */
+  userId(): Promise<string>;
+  pullShelves(): Promise<ShelfRow[]>;
+  pushShelf(row: NewShelfRow): Promise<void>;
 }
 
 type Row = Record<string, unknown>;
@@ -119,7 +128,7 @@ export function httpReadest(
   auth: ReadestAuth,
   fetchFn: Fetch = fetch,
   now: () => number = Date.now,
-): Readest {
+): Readest & ReadestShelves {
   const api = `${apiBase}/api`;
   let token: { value: string; expiresAt: number } | null = null;
 
@@ -210,6 +219,24 @@ export function httpReadest(
     },
     async uploadCover(hash, bytes) {
       await store(`Readest/Books/${hash}/cover.png`, hash, bytes);
+    },
+    async userId() {
+      const t = token && token.expiresAt > now() ? token.value : await login();
+      const payload = t.split(".")[1] ?? "";
+      const sub = (JSON.parse(Buffer.from(payload, "base64url").toString()) as { sub?: unknown })
+        .sub;
+      if (typeof sub !== "string" || !sub) throw new Error("access token carries no user id");
+      return sub;
+    },
+    async pullShelves() {
+      const res = await call("GET", "/sync/replicas?kind=bookshelf");
+      return ((await res.json()) as { rows?: ShelfRow[] }).rows ?? [];
+    },
+    async pushShelf(row) {
+      await call("POST", "/sync/replicas", {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: [row] }),
+      });
     },
   };
 }

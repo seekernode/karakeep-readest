@@ -56,6 +56,7 @@ Status: under construction.
 | `rebuild [--dry-run]` | recreate the state database from both servers |
 | `doctor` | check configuration, both servers, the state database, stored settings and the webhook secret |
 | `settings [set <name> <value> \| unset <name>]` | show or change the feature switches (see Settings) |
+| `shelf [--dry-run]` | add a Readest shelf named after `READEST_GROUP` that shows that folder and every folder under it, just above the main library, so the articles are one tap away on every device. Run it once; it does nothing if a shelf of that name exists, never edits one, and a shelf you delete stays deleted until you run it again |
 
 ## Settings
 

@@ -267,3 +267,21 @@ describe("readest client", () => {
     });
   });
 });
+
+describe("readest shelves", () => {
+  const auth = { authUrl: "https://r.example.com", anonKey: null, email: "e", password: "p" };
+  const jwt = (claims: object) =>
+    `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+
+  test("the user id is the token's subject", async () => {
+    const { fetch } = fakeFetch(() => json({ access_token: jwt({ sub: "u-1" }) }));
+    expect(await httpReadest("https://r.example.com", auth, fetch).userId()).toBe("u-1");
+  });
+
+  test("a token with no subject is an error, not an empty id", async () => {
+    const { fetch } = fakeFetch(() => json({ access_token: jwt({}) }));
+    await expect(httpReadest("https://r.example.com", auth, fetch).userId()).rejects.toThrow(
+      "no user id",
+    );
+  });
+});
