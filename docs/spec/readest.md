@@ -78,6 +78,21 @@ row's `metadata.karakeepId` was intact. `refreshBookMetadata` (`services/bookSer
 and a re-import do replace `metadata`, so the state DB, not `metadata`, is the source of
 truth for the bookmark link.
 
+### Nested folders
+
+- A nested folder is one `groupName` holding the whole path joined by `/`, e.g.
+  `Karakeep/Tech/Rust`. `groupId` is `md5Fingerprint` of that full path
+  (`utils/md5.ts:7`), not of the last segment.
+- Folders are not records of their own: the app derives every folder and each of its
+  parents from the books' `groupName`s (`store/libraryStore.ts:240-256`). An empty folder
+  never reaches the server, so a folder made in Readest is only visible to the bridge
+  once a book is moved into it.
+- Renaming a folder in the app rewrites the `groupName` of every book in it and below it
+  (`app/library/components/GroupingModal.tsx:186-193`); a new folder made inside another
+  is prefixed with the parent path (`GroupingModal.tsx:213-214`). The parent path is
+  everything before the last `/` (`libraryStore.ts:296-300`), so a `/` inside one
+  segment's name would read as a nesting level.
+
 ## Rendering HTML books
 
 `utils/html.ts:38` `makeHtmlBook`: DOMParser, then Readability (`:60`), then
