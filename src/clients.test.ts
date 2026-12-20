@@ -41,6 +41,29 @@ describe("karakeep client", () => {
     expect(new URL(calls[0]?.url ?? "").searchParams.get("archived")).toBe("false");
   });
 
+  test("list members are paged by cursor without article content", async () => {
+    const { fetch, calls } = fakeFetch((c) => {
+      const cursor = new URL(c.url).searchParams.get("cursor");
+      return cursor === null
+        ? json({ bookmarks: [{ id: "a" }], nextCursor: "p2" })
+        : json({ bookmarks: [{ id: "b" }], nextCursor: null });
+    });
+    const ids = await httpKarakeep("https://k.example.com", "key", fetch).listBookmarkIds("l 1");
+    expect(ids).toEqual(["a", "b"]);
+    const first = new URL(calls[0]?.url ?? "");
+    expect(first.pathname).toBe("/api/v1/lists/l%201/bookmarks");
+    expect(first.searchParams.get("includeContent")).toBe("false");
+  });
+
+  test("a list without a type is a manual one", async () => {
+    const { fetch } = fakeFetch(() =>
+      json({ lists: [{ id: "l", name: "Tech", parentId: null, icon: "x" }] }),
+    );
+    expect(await httpKarakeep("https://k.example.com", "key", fetch).listLists()).toEqual([
+      { id: "l", name: "Tech", parentId: null, type: "manual" },
+    ]);
+  });
+
   test("a missing bookmark is null, not an error", async () => {
     const { fetch } = fakeFetch(() => json({ code: "NOT_FOUND" }, 404));
     expect(await httpKarakeep("https://k.example.com", "key", fetch).getBookmark("x")).toBeNull();

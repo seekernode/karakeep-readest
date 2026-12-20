@@ -556,3 +556,125 @@ describe("plan: module switches", () => {
     expect(actions).toEqual([{ kind: "upload", bookmarkId: "b" }]);
   });
 });
+
+describe("plan: folders", () => {
+  const R = "Karakeep";
+  const filed = (over: Partial<PlanInput>) => input({ folderRoot: R, ...over });
+  const move = (bookmarkId: string, bookHash: string, groupName: string, push = true): Action => ({
+    kind: "folder",
+    bookmarkId,
+    bookHash,
+    groupName,
+    push,
+  });
+
+  test("a book from before folders moves from the root into its list's folder", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        books: [book("h", { groupName: R })],
+        links: [link("a", "h")],
+      }),
+    );
+    expect(actions).toEqual([move("a", "h", `${R}/Tech`)]);
+  });
+
+  test("a renamed list moves the book the bridge filed", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Code` })],
+        books: [book("h", { groupName: `${R}/Tech` })],
+        links: [link("a", "h", { folder: `${R}/Tech` })],
+      }),
+    );
+    expect(actions).toEqual([move("a", "h", `${R}/Code`)]);
+  });
+
+  test("a book already in place plans nothing, or only the bookkeeping", () => {
+    expect(
+      plan(
+        filed({
+          bookmarks: [bm("a", { folder: `${R}/Tech` })],
+          books: [book("h", { groupName: `${R}/Tech` })],
+          links: [link("a", "h", { folder: `${R}/Tech` })],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      plan(
+        filed({
+          bookmarks: [bm("a", { folder: `${R}/Tech` })],
+          books: [book("h", { groupName: `${R}/Tech` })],
+          links: [link("a", "h", { folder: R })],
+        }),
+      ),
+    ).toEqual([move("a", "h", `${R}/Tech`, false)]);
+  });
+
+  test("a book moved out of the Karakeep tree is left where it is", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        books: [book("h", { groupName: "Novels" })],
+        links: [link("a", "h", { folder: `${R}/Tech` })],
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("one-way: a move inside the tree is put back where Karakeep has it", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        books: [book("h", { groupName: `${R}/Cooking` })],
+        links: [link("a", "h", { folder: `${R}/Tech` })],
+        modules: { folders: "one-way" },
+      }),
+    );
+    expect(actions).toEqual([move("a", "h", `${R}/Tech`)]);
+  });
+
+  test("two-way: a move inside the tree is not reverted", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        books: [book("h", { groupName: `${R}/Cooking` })],
+        links: [link("a", "h", { folder: `${R}/Tech` })],
+        modules: { folders: "two-way" },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("folders off: no book is moved", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        books: [book("h", { groupName: R })],
+        links: [link("a", "h")],
+        modules: { folders: "off" },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
+  test("removed, finished or re-uploaded books get no folder action", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [
+          bm("a", { folder: `${R}/T` }),
+          bm("b", { folder: `${R}/T` }),
+          bm("c", { folder: `${R}/T`, contentKey: "new" }),
+        ],
+        books: [
+          book("ha", { groupName: R, deletedAt: 5 }),
+          book("hb", { groupName: R, readingStatus: "finished" }),
+          book("hc", { groupName: R }),
+        ],
+        links: [link("a", "ha", { tombstoned: true }), link("b", "hb"), link("c", "hc")],
+        modules: { archiveOnFinish: false },
+      }),
+    );
+    expect(actions.filter((a) => a.kind === "folder")).toEqual([]);
+  });
+});

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { KarakeepBookmark } from "./article";
 import { imageType } from "./cover";
-import { partialMD5 } from "./fingerprint";
+import { groupIdFor, partialMD5 } from "./fingerprint";
+import type { KList } from "./folders";
 import type { Karakeep, NewHighlight } from "./karakeep";
 import { karakeepText } from "./locate";
 import type { RNote } from "./planner";
@@ -20,7 +21,31 @@ class FakeKarakeep implements Karakeep {
   highlights = new Map<string, NewHighlight>();
   assets = new Map<string, Uint8Array>();
   failArchive = false;
+  failLists = false;
+  lists = new Map<string, KList>();
+  /** list id -> bookmark ids, in the order they were added. */
+  members = new Map<string, string[]>();
   private nextId = 1;
+
+  async listLists() {
+    if (this.failLists) throw new Error("karakeep unavailable");
+    return [...this.lists.values()].map((l) => ({ ...l }));
+  }
+  async listBookmarkIds(listId: string) {
+    return [...(this.members.get(listId) ?? [])];
+  }
+  addList(id: string, name: string, over: Partial<KList> = {}) {
+    this.lists.set(id, { id, name, parentId: null, type: "manual", ...over });
+  }
+  addToList(listId: string, bookmarkId: string) {
+    this.members.set(listId, [...(this.members.get(listId) ?? []), bookmarkId]);
+  }
+  removeFromList(listId: string, bookmarkId: string) {
+    this.members.set(
+      listId,
+      (this.members.get(listId) ?? []).filter((id) => id !== bookmarkId),
+    );
+  }
 
   async ping() {}
   async listHighlights(bookmarkId: string) {
@@ -496,5 +521,179 @@ describe("sync: settings", () => {
     expect((await sync()).planned).toEqual([]);
     state.unsetSetting("articles");
     expect((await sync()).planned.map((a) => a.kind)).toEqual(["upload"]);
+  });
+});
+
+describe("sync: folders", () => {
+  beforeEach(() => {
+    deps.settings = () => resolveSettings({}, state.storedSettings()).settings;
+  });
+
+  const folderOf = (id: string) => bookOf(id).groupName;
+
+  test("a bookmark is filed under its list's folder, nested lists nest, no list is the root", async () => {
+    k.addList("t", "Tech");
+    k.addList("r", "Rust", { parentId: "t" });
+    k.add("a");
+    k.add("b");
+    k.add("c");
+    k.addToList("t", "a");
+    k.addToList("r", "b");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Tech");
+    expect(bookOf("b")).toMatchObject({
+      groupName: "Karakeep/Tech/Rust",
+      groupId: groupIdFor("Karakeep/Tech/Rust"),
+    });
+    expect(folderOf("c")).toBe("Karakeep");
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("smart lists are skipped", async () => {
+    k.addList("s", "Search", { type: "smart" });
+    k.add("a");
+    k.addToList("s", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep");
+  });
+
+  test("a move or rename in Karakeep moves the book and nothing else about it", async () => {
+    k.addList("t", "Tech");
+    k.addList("c", "Cooking");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    const hash = hashOf("a");
+    r.addNote("n1", hash, "The closing paragraph");
+    Object.assign(bookOf("a"), { progress: [3, 10], readingStatus: "reading" });
+    await sync();
+    const files = [...r.files.keys()];
+
+    k.addToList("c", "a");
+    k.removeFromList("t", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Cooking");
+
+    (k.lists.get("c") as KList).name = "Food";
+    const moved = await sync();
+    expect(moved.planned.map((a) => a.kind)).toEqual(["folder"]);
+    expect(folderOf("a")).toBe("Karakeep/Food");
+
+    expect(hashOf("a")).toBe(hash);
+    expect(bookOf("a")).toMatchObject({ progress: [3, 10], readingStatus: "reading" });
+    expect(r.notes.get("n1")?.deletedAt).toBeNull();
+    expect([...r.files.keys()]).toEqual(files);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("a bookmark in several lists stays put, and follows a list it newly joins", async () => {
+    k.addList("t", "Tech");
+    k.addList("c", "Cooking");
+    k.addList("z", "Zines");
+    k.add("a");
+    k.addToList("t", "a");
+    k.addToList("c", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Cooking");
+    expect((await sync()).planned).toEqual([]);
+    k.addToList("z", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Zines");
+    expect((await sync()).planned).toEqual([]);
+    k.removeFromList("z", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Cooking");
+  });
+
+  test("books from before folders move from the root without being re-uploaded", async () => {
+    state.setSetting("folders", "off", 1);
+    k.addList("t", "Tech");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep");
+    const hash = hashOf("a");
+    const files = r.files.size;
+    expect((await sync()).planned).toEqual([]);
+    state.unsetSetting("folders");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Tech");
+    expect(hashOf("a")).toBe(hash);
+    expect(r.files.size).toBe(files);
+  });
+
+  test("a book the reader moved out of the Karakeep tree, or another book, is never touched", async () => {
+    k.addList("t", "Tech");
+    k.add("a");
+    await sync();
+    await r.pushBooks([
+      {
+        hash: "other",
+        format: "EPUB",
+        title: "Novel",
+        author: "",
+        groupName: "Novels",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    bookOf("a").groupName = "Novels";
+    k.addToList("t", "a");
+    expect((await sync()).planned).toEqual([]);
+    expect(folderOf("a")).toBe("Novels");
+    expect(r.books.get("other")?.updatedAt).toBe(1);
+  });
+
+  test("a re-crawled book the reader moved out keeps its place", async () => {
+    k.add("a");
+    await sync();
+    const old = hashOf("a");
+    bookOf("a").groupName = "Novels";
+    (k.bookmarks.get("a") as KarakeepBookmark).content.htmlContent = `${ARTICLE}<p>New ending.</p>`;
+    await sync();
+    expect(hashOf("a")).not.toBe(old);
+    expect(folderOf("a")).toBe("Novels");
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("unreadable lists: articles still sync, to the root, and nothing moves", async () => {
+    k.addList("t", "Tech");
+    k.add("a");
+    k.addToList("t", "a");
+    await sync();
+    k.failLists = true;
+    k.add("b");
+    k.addToList("t", "b");
+    const lines: string[] = [];
+    deps.log = (l) => lines.push(l);
+    const report = await sync();
+    expect(report.planned.map((a) => a.kind)).toEqual(["upload"]);
+    expect(folderOf("a")).toBe("Karakeep/Tech");
+    expect(folderOf("b")).toBe("Karakeep");
+    expect(lines.some((l) => l.includes("could not read Karakeep lists"))).toBe(true);
+    k.failLists = false;
+    await sync();
+    expect(folderOf("b")).toBe("Karakeep/Tech");
+  });
+
+  test("folders off: lists are not read at all", async () => {
+    state.setSetting("folders", "off", 1);
+    k.failLists = true;
+    k.add("a");
+    const report = await sync();
+    expect(report.failed).toEqual([]);
+    expect(folderOf("a")).toBe("Karakeep");
+  });
+
+  test("a dry run records no list choice", async () => {
+    k.addList("t", "Tech");
+    k.add("a");
+    await sync();
+    k.addToList("t", "a");
+    const before = state.listChoices();
+    const dry = await sync({ dryRun: true });
+    expect(dry.planned.map((a) => a.kind)).toEqual(["folder"]);
+    expect(state.listChoices()).toEqual(before);
+    expect(folderOf("a")).toBe("Karakeep");
   });
 });

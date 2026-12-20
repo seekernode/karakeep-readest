@@ -5,6 +5,10 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
 
 - Every unarchived Karakeep link with readable content shows up in a **Karakeep** folder
   in your Readest library, as an HTML book with its images embedded.
+- Your manual Karakeep lists become folders inside it: a link in list "Tech" is in
+  `Karakeep/Tech`, a nested list "Rust" under it in `Karakeep/Tech/Rust`, and a link in
+  no list in `Karakeep` itself. Moving a link between lists, or renaming a list, moves
+  the book; its highlights and reading progress stay.
 - Each book's cover is the article's preview image. An article without one gets a cover
   with its title and site name, coloured by site. Books added before covers existed get
   theirs on later passes, without being re-uploaded.
@@ -66,6 +70,24 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
 | `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
 | `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
+| `folders` | `two-way` | `off`: lists are not read, new books go to the `Karakeep` folder and no book is moved. `one-way`: Karakeep decides; a book you move to another folder inside `Karakeep` is put back. `two-way`: a book you move inside `Karakeep` stays where you put it |
+
+### Folders
+
+- Only manual lists are folders. Smart lists are saved searches, not places; a manual
+  list nested under one still has the smart list's name in its folder path. A `/` in a
+  list name becomes `-`, since Readest reads `/` as a nesting level.
+- A book has one folder, so a link in several lists is filed by one rule: a list the
+  link joined since the last sync wins (adding it to a list moves the book there);
+  otherwise the book stays in the list it was filed under while the link is still in
+  it; when it is not, or on the first sync, the first folder by path, A to Z.
+- A book you move out of the `Karakeep` folder is yours: the bridge never moves it
+  again, even after a recrawl. It moves it again only if you put it back inside.
+- Only the book's folder fields change on a move, never its file, fingerprint,
+  highlights or reading progress. Books outside `Karakeep` are never touched.
+- If the lists cannot be read, that sync moves nothing and new books go to `Karakeep`;
+  they are filed on a later sync.
+- Turning folders off leaves every book where it is.
 
 `status` lists the switches that are off. A stored value that no longer parses is
 ignored, with a line in `status` and `doctor`; a bad env value stops the command.

@@ -49,6 +49,8 @@ export async function rebuild(
       tombstoned: book.deletedAt != null,
       // A book that advertises a cover is taken to have the current one.
       coverKey: bm && book.coverHash ? coverKey(bm, bookTitle(bm)) : null,
+      // Where the book is now counts as where the bridge filed it.
+      folder: book.groupName ?? null,
     });
     const live = notes.filter((n) => n.bookHash === book.hash && !n.deletedAt && n.text);
     if (!bm || live.length === 0) continue;

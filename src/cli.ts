@@ -106,6 +106,7 @@ function status(state: State): void {
   const r = resolveSettings(process.env, state.storedSettings());
   const off = SETTING_NAMES.filter((n) => r.settings[SPECS[n].field] === false);
   out.push(`modules off: ${off.length ? off.join(", ") : "none"}`);
+  out.push(`folders: ${r.settings.folders}`);
   for (const i of r.invalid)
     out.push(`  ignored stored setting ${i.name}=${i.value}: ${i.message}`);
   const last = state.lastRun();

@@ -10,6 +10,7 @@ describe("settings", () => {
       highlightsToKarakeep: true,
       covers: true,
       webhook: true,
+      folders: "two-way",
     });
   });
 
@@ -42,6 +43,13 @@ describe("settings", () => {
     expect(normalise("covers", "TRUE")).toBe("on");
     expect(normalise("covers", "0")).toBe("off");
     expect(() => normalise("covers", "sometimes")).toThrow();
+  });
+
+  test("folders takes a mode, not on/off", () => {
+    expect(resolveSettings({ KR_FOLDERS: "One-Way" }, {}).settings.folders).toBe("one-way");
+    expect(normalise("folders", "OFF")).toBe("off");
+    expect(() => normalise("folders", "on")).toThrow("two-way");
+    expect(resolveSettings({}, { folders: "sideways" }).invalid[0]?.name).toBe("folders");
   });
 
   test("stored values persist in the state database and can be dropped", () => {

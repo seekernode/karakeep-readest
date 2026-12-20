@@ -5,6 +5,8 @@
  * actions and planning again yields nothing.
  */
 
+import { inTree } from "./folders";
+
 export type ReadingStatus = "unread" | "reading" | "finished" | "abandoned";
 
 export interface KBookmark {
@@ -14,12 +16,15 @@ export interface KBookmark {
   contentKey: string | null;
   /** The cover the book should have (see `coverKey`); absent when not known this pass. */
   coverKey?: string | null;
+  /** The folder the book belongs in (see folders.ts); absent when not known this pass. */
+  folder?: string;
 }
 
 export interface RBook {
   hash: string;
   readingStatus: ReadingStatus | null;
   deletedAt: number | null;
+  groupName?: string | null;
 }
 
 export interface RNote {
@@ -43,6 +48,8 @@ export interface BookLink {
   tombstoned: boolean;
   /** The cover last uploaded for the book; null when it has none yet. */
   coverKey?: string | null;
+  /** The folder the bridge last filed the book in; null for books from before folders, which went to the root. */
+  folder?: string | null;
 }
 
 /** A Karakeep highlight the bridge created from a Readest note. */
@@ -63,7 +70,11 @@ export interface PlanInput {
   failedNotes: string[];
   /** Feature switches (see settings.ts); all on when absent. */
   modules?: Partial<Modules>;
+  /** The Karakeep folder; folder actions are planned only when it is set. */
+  folderRoot?: string;
 }
+
+export type FolderMode = "off" | "one-way" | "two-way";
 
 /** The settings the planner reads; each one gates its own actions only. */
 export interface Modules {
@@ -71,6 +82,7 @@ export interface Modules {
   archiveOnFinish: boolean;
   highlightsToKarakeep: boolean;
   covers: boolean;
+  folders: FolderMode;
 }
 
 const ALL_ON: Modules = {
@@ -78,6 +90,7 @@ const ALL_ON: Modules = {
   archiveOnFinish: true,
   highlightsToKarakeep: true,
   covers: true,
+  folders: "two-way",
 };
 
 export type Action =
@@ -89,7 +102,9 @@ export type Action =
   | { kind: "archive"; bookmarkId: string; reason: "finished" | "deleted-in-readest" }
   | { kind: "create-highlight"; bookmarkId: string; note: RNote }
   | { kind: "delete-highlight"; noteId: string; highlightId: string }
-  | { kind: "cover"; bookmarkId: string; bookHash: string };
+  | { kind: "cover"; bookmarkId: string; bookHash: string }
+  /** `push: false` when the book is already there and only the bridge's record needs it. */
+  | { kind: "folder"; bookmarkId: string; bookHash: string; groupName: string; push: boolean };
 
 const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
 
@@ -134,6 +149,7 @@ export function plan(s: PlanInput): Action[] {
 
   const bookActions: Action[] = [];
   const coverActions: Action[] = [];
+  const folderActions: Action[] = [];
   const ids = [...new Set([...bookmarks.keys(), ...links.keys()])].sort();
   for (const id of ids) {
     const b = bookmarks.get(id);
@@ -199,7 +215,32 @@ export function plan(s: PlanInput): Action[] {
     }
     if (m.covers && b.coverKey && b.coverKey !== (l.coverKey ?? null))
       coverActions.push({ kind: "cover", bookmarkId: id, bookHash: l.bookHash });
+    if (m.folders !== "off" && s.folderRoot !== undefined && b.folder !== undefined) {
+      const f = fileBook(b.folder, book.groupName ?? null, l.folder ?? s.folderRoot, {
+        root: s.folderRoot,
+        mode: m.folders,
+      });
+      if (f) folderActions.push({ kind: "folder", bookmarkId: id, bookHash: l.bookHash, ...f });
+    }
   }
 
-  return [...highlightActions, ...bookActions, ...coverActions];
+  return [...highlightActions, ...bookActions, ...coverActions, ...folderActions];
+}
+
+/**
+ * Where a live book should go, given where it is (`current`) and where the
+ * bridge last put it (`filed`). A book taken out of the Karakeep tree is the
+ * reader's to keep where it is. In two-way mode a move inside the tree is the
+ * reader's choice too, so it is never reverted here.
+ */
+function fileBook(
+  want: string,
+  current: string | null,
+  filed: string,
+  o: { root: string; mode: FolderMode },
+): { groupName: string; push: boolean } | null {
+  if (current === want) return filed === want ? null : { groupName: want, push: false };
+  if (!inTree(current, o.root)) return null;
+  if (o.mode === "two-way" && current !== filed) return null;
+  return { groupName: want, push: true };
 }

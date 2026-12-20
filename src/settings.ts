@@ -6,6 +6,8 @@
  * no restart.
  */
 
+import type { FolderMode } from "./planner";
+
 export interface Settings {
   /** Unarchived Karakeep articles become books, and leave when archived there. */
   articles: boolean;
@@ -17,6 +19,8 @@ export interface Settings {
   covers: boolean;
   /** `serve` turns authorised webhook calls into syncs. */
   webhook: boolean;
+  /** Karakeep lists as Readest folders: off, Karakeep to Readest only, or both ways. */
+  folders: FolderMode;
 }
 
 export type SettingName = keyof typeof SPECS;
@@ -34,6 +38,14 @@ function bool(raw: string): boolean {
   if (["on", "true", "1", "yes"].includes(v)) return true;
   if (["off", "false", "0", "no"].includes(v)) return false;
   throw new Error(`expected on or off, got '${raw}'`);
+}
+
+const FOLDER_MODES: readonly FolderMode[] = ["off", "one-way", "two-way"];
+
+function folderMode(raw: string): FolderMode {
+  const v = raw.trim().toLowerCase();
+  if ((FOLDER_MODES as readonly string[]).includes(v)) return v as FolderMode;
+  throw new Error(`expected ${FOLDER_MODES.join(", ")}, got '${raw}'`);
 }
 
 const spec = <K extends keyof Settings>(s: Spec<K>) => s;
@@ -69,6 +81,12 @@ export const SPECS = {
     default: true,
     parse: bool,
     help: "the webhook listener triggers syncs",
+  }),
+  folders: spec({
+    field: "folders",
+    default: "two-way" as FolderMode,
+    parse: folderMode,
+    help: "Karakeep lists as Readest folders: off, one-way or two-way",
   }),
 } as const;
 

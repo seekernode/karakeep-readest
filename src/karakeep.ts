@@ -1,4 +1,5 @@
 import type { KarakeepBookmark } from "./article";
+import type { KList } from "./folders";
 import { type Fetch, readCapped, request } from "./http";
 
 export type HighlightColor = "yellow" | "red" | "green" | "blue";
@@ -35,9 +36,15 @@ export interface Karakeep {
   createHighlight(h: NewHighlight): Promise<{ id: string }>;
   /** Removes a highlight; one already gone counts as removed. */
   deleteHighlight(id: string): Promise<void>;
+  /** Every list the user can see, manual and smart. */
+  listLists(): Promise<KList[]>;
+  /** Ids of the bookmarks in a list, archived ones included. */
+  listBookmarkIds(listId: string): Promise<string[]>;
 }
 
 const PAGE_SIZE = 50;
+// Karakeep's cap per page (MAX_NUM_BOOKMARKS_PER_PAGE); list pages carry no content.
+const ID_PAGE_SIZE = 100;
 // Covers are optional: a slow image server must not hold up a pass.
 const ASSET_BYTES_TIMEOUT_MS = 20_000;
 
@@ -130,6 +137,38 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
       });
       const created = (await res.json()) as { id: string };
       return { id: created.id };
+    },
+
+    async listLists() {
+      const res = await request(fetchFn, "GET", `${api}/lists`, { headers: auth });
+      return ((await res.json()) as { lists: KList[] }).lists.map((l) => ({
+        id: l.id,
+        name: l.name,
+        parentId: l.parentId ?? null,
+        type: l.type ?? "manual",
+      }));
+    },
+
+    async listBookmarkIds(listId) {
+      const out: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const q = new URLSearchParams({ includeContent: "false", limit: String(ID_PAGE_SIZE) });
+        if (cursor) q.set("cursor", cursor);
+        const res = await request(
+          fetchFn,
+          "GET",
+          `${api}/lists/${encodeURIComponent(listId)}/bookmarks?${q}`,
+          { headers: auth },
+        );
+        const page = (await res.json()) as {
+          bookmarks: Array<{ id: string }>;
+          nextCursor: string | null;
+        };
+        out.push(...page.bookmarks.map((b) => b.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
     },
 
     async deleteHighlight(id) {

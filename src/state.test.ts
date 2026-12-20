@@ -32,7 +32,7 @@ test("errors count attempts and resync clears one bookmark's failures only", () 
   expect(s.noteFailures()).toEqual([]);
 });
 
-test("a database from before covers keeps its links and gains an empty cover column", () => {
+test("a database from before covers and folders keeps its links and gains empty columns", () => {
   const dir = mkdtempSync(join(tmpdir(), "kr-state-"));
   try {
     const path = join(dir, "state.db");
@@ -45,8 +45,16 @@ test("a database from before covers keeps its links and gains an empty cover col
 
     const s = new State(path);
     expect(s.links()).toEqual([
-      { bookmarkId: "a", bookHash: "h", contentKey: "k", tombstoned: false, coverKey: null },
+      {
+        bookmarkId: "a",
+        bookHash: "h",
+        contentKey: "k",
+        tombstoned: false,
+        coverKey: null,
+        folder: null,
+      },
     ]);
+    expect(s.listChoices().size).toBe(0);
     s.setCoverKey("a", "banner:1", 2);
     s.close();
     expect(new State(path).links()[0]?.coverKey).toBe("banner:1");
@@ -63,4 +71,14 @@ test("re-linking a bookmark to a new book clears a cover it did not bring", () =
   );
   s.putLink({ bookmarkId: "a", bookHash: "h2", contentKey: "k2", tombstoned: false }, 2);
   expect(s.links()[0]?.coverKey).toBeNull();
+});
+
+test("a list choice survives re-linking the bookmark to a new book", () => {
+  const s = new State(":memory:");
+  s.setListChoice("a", { listId: "l", known: ["l"] }, 1);
+  expect(s.listChoices().size).toBe(0);
+  s.putLink({ bookmarkId: "a", bookHash: "h1", contentKey: "k", tombstoned: false }, 1);
+  s.setListChoice("a", { listId: "l", known: ["l", "m"] }, 2);
+  s.putLink({ bookmarkId: "a", bookHash: "h2", contentKey: "k2", tombstoned: false }, 3);
+  expect(s.listChoices().get("a")).toEqual({ listId: "l", known: ["l", "m"] });
 });

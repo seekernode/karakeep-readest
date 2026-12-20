@@ -9,6 +9,7 @@ import {
 } from "./article";
 import { coverKey, makeCover } from "./cover";
 import { groupIdFor, partialMD5 } from "./fingerprint";
+import { chooseList, type ListChoice, listFolders } from "./folders";
 import type { HighlightColor, Karakeep } from "./karakeep";
 import { karakeepText, locate } from "./locate";
 import { type Action, type KBookmark, plan, type RNote } from "./planner";
@@ -57,6 +58,8 @@ function actionKey(a: Action): string {
     // Separate from the bookmark's key so a failing cover never holds back its book.
     case "cover":
       return `cover:${a.bookmarkId}`;
+    case "folder":
+      return `folder:${a.bookmarkId}`;
     default:
       return bookmarkKey(a.bookmarkId);
   }
@@ -73,6 +76,8 @@ export function describe(a: Action): string {
       return `delete-highlight note=${a.noteId} highlight=${a.highlightId}`;
     case "archive":
       return `archive ${a.bookmarkId} (${a.reason})`;
+    case "folder":
+      return `${a.push ? "move" : "record folder of"} ${a.bookmarkId} to ${a.groupName}`;
     default:
       return `${a.kind} ${a.bookmarkId}`;
   }
@@ -119,18 +124,27 @@ export async function runSync(
     );
   }
 
+  const filing =
+    settings.folders === "off" ? null : await folderFiling(deps, kbookmarks, state.listChoices());
+  for (const kb of kbookmarks) {
+    const f = filing?.folder.get(kb.id);
+    if (f !== undefined) kb.folder = f;
+  }
+
   const planned = plan({
     bookmarks: kbookmarks,
     books: books.map((b) => ({
       hash: b.hash,
       readingStatus: b.readingStatus ?? null,
       deletedAt: b.deletedAt ?? null,
+      groupName: b.groupName ?? null,
     })),
     notes,
     links,
     highlights: state.highlights(),
     failedNotes: state.noteFailures().map((f) => f.noteId),
     modules: settings,
+    folderRoot: filing ? deps.groupName : undefined,
   });
 
   const attempts = new Map(state.errors().map((e) => [e.key, e.attempts]));
@@ -160,7 +174,7 @@ export async function runSync(
 
   const booksByHash = new Map(books.map((b) => [b.hash, b]));
   const texts = new Map<string, string>();
-  const ctx: Ctx = { deps, settings, cache, booksByHash, texts };
+  const ctx: Ctx = { deps, settings, cache, booksByHash, texts, filing };
   // An archive that failed must not be followed by its tombstone: the book
   // would vanish from Readest while the bookmark stays unarchived, and the
   // next pass would bring it back as unread.
@@ -182,7 +196,54 @@ export async function runSync(
       log(`FAILED ${describe(a)}: ${message}`);
     }
   }
+  if (filing) {
+    // After the uploads, so a book uploaded this pass keeps the list it was filed under.
+    const prev = state.listChoices();
+    for (const [id, c] of filing.choice) {
+      const p = prev.get(id);
+      if (p && p.listId === c.listId && p.known.join() === c.known.join()) continue;
+      state.setListChoice(id, c, now());
+    }
+  }
   return report;
+}
+
+interface Filing {
+  /** The folder each unarchived bookmark's book belongs in. */
+  folder: Map<string, string>;
+  choice: Map<string, ListChoice>;
+}
+
+/**
+ * Reads Karakeep's lists and files every unarchived bookmark under one of
+ * them. Returns null when the lists cannot be read, so this pass leaves every
+ * book where it is and new books go to the root folder.
+ */
+async function folderFiling(
+  deps: SyncDeps,
+  kbookmarks: KBookmark[],
+  prev: Map<string, ListChoice>,
+): Promise<Filing | null> {
+  const { karakeep, groupName: root, log } = deps;
+  let folders: Map<string, string>;
+  const member = new Map<string, string[]>();
+  try {
+    folders = listFolders(await karakeep.listLists(), root);
+    for (const listId of folders.keys())
+      for (const id of await karakeep.listBookmarkIds(listId))
+        member.set(id, [...(member.get(id) ?? []), listId]);
+  } catch (e) {
+    log(`folders: could not read Karakeep lists, no book moves this pass: ${errorMessage(e)}`);
+    return null;
+  }
+  const out: Filing = { folder: new Map(), choice: new Map() };
+  for (const kb of kbookmarks) {
+    if (kb.state !== "unarchived") continue;
+    const c = chooseList(member.get(kb.id) ?? [], prev.get(kb.id) ?? null, folders);
+    out.choice.set(kb.id, c);
+    out.folder.set(kb.id, c.listId ? (folders.get(c.listId) as string) : root);
+  }
+  return out;
 }
 
 interface Ctx {
@@ -191,6 +252,7 @@ interface Ctx {
   cache: Map<string, KarakeepBookmark | null>;
   booksByHash: Map<string, ReadestBook>;
   texts: Map<string, string>;
+  filing: Filing | null;
 }
 
 async function apply(ctx: Ctx, a: Action): Promise<void> {
@@ -231,6 +293,16 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
       state.setCoverKey(a.bookmarkId, cover.key, now());
       return;
     }
+    case "folder":
+      // Only the group fields change: the hash, file, notes and progress stay.
+      if (a.push)
+        await pushBook(ctx, a.bookHash, {
+          groupId: groupIdFor(a.groupName),
+          groupName: a.groupName,
+          groupUpdatedAt: now(),
+        });
+      state.setFolder(a.bookmarkId, a.groupName, now());
+      return;
   }
 }
 
@@ -272,8 +344,17 @@ async function articleHtml(ctx: Ctx, b: KarakeepBookmark, src: ArticleSource): P
 }
 
 async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Promise<void> {
-  const { readest, state, now, groupName } = ctx.deps;
+  const { readest, state, now } = ctx.deps;
   const b = await bookmark(ctx, bookmarkId);
+  // A replaced book the reader has moved stays where they put it; its link
+  // keeps the folder the bridge filed, so the planner still sees the move.
+  const filed = oldHash ? state.links().find((l) => l.bookmarkId === b.id)?.folder : undefined;
+  const old = oldHash ? ctx.booksByHash.get(oldHash) : undefined;
+  const kept =
+    ctx.filing && old?.groupName && old.groupName !== (filed ?? ctx.deps.groupName)
+      ? old.groupName
+      : null;
+  const groupName = kept ?? ctx.filing?.folder.get(b.id) ?? ctx.deps.groupName;
   const key = contentKey(b);
   if (!key) throw new Error(`bookmark ${b.id} has no readable article`);
   const html = await articleHtml(ctx, b, articleSource(b));
@@ -322,7 +403,14 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
 
   if (oldHash && oldHash !== hash) await pushBook(ctx, oldHash, { deletedAt: t });
   state.putLink(
-    { bookmarkId: b.id, bookHash: hash, contentKey: key, tombstoned: false, coverKey: cover?.key },
+    {
+      bookmarkId: b.id,
+      bookHash: hash,
+      contentKey: key,
+      tombstoned: false,
+      coverKey: cover?.key,
+      folder: kept ? filed : groupName,
+    },
     t,
   );
 }

@@ -15,11 +15,19 @@ relative to that repo. REST base is `<KARAKEEP_URL>/api/v1`, auth is
 | `GET /bookmarks/{id}/highlights` | highlights on one bookmark (`rebuild` matches them to notes) |
 | `POST /highlights` | create a highlight (body below) |
 | `DELETE /highlights/{id}` | only for highlights the bridge created |
+| `GET /lists` | every list: `id`, `name`, `parentId`, `type` (`manual`/`smart`; absent means manual) (`packages/shared/types/lists.ts:51`) |
+| `GET /lists/{id}/bookmarks?includeContent=false&limit=100&cursor=` | a list's members, archived ones included; 100 is the page cap (`MAX_NUM_BOOKMARKS_PER_PAGE`, `packages/shared/types/bookmarks.ts:288`) |
 | `GET /assets/{id}` | binary asset; fallback when article HTML is not inline. May answer 307 to a presigned URL, which is fetched **without** the API key |
 
 Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :1017,
 `/bookmarks/{bookmarkId}` :1491, `/bookmarks/{bookmarkId}/highlights` :2337,
 `/highlights` :3618).
+
+## Lists
+
+- A membership row has an `addedAt` (`packages/db/schema.ts:601`), but no API returns it,
+  so "the list a bookmark joined last" is only knowable by comparing passes.
+- Nesting is `parentId`; a smart list can be a parent.
 
 ## Article content
 

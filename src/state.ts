@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { ListChoice } from "./folders";
 import type { BookLink, HighlightLink } from "./planner";
 
 export interface NoteFailure {
@@ -92,6 +93,12 @@ export class State {
       .all()
       .map((c) => c.name);
     if (!cols.includes("cover_key")) this.db.exec("ALTER TABLE links ADD COLUMN cover_key TEXT");
+    // Added with folders. A link from before has folder NULL, which reads as
+    // the root folder (all the bridge ever wrote then), and no list choice yet.
+    if (!cols.includes("folder")) this.db.exec("ALTER TABLE links ADD COLUMN folder TEXT");
+    if (!cols.includes("list_id")) this.db.exec("ALTER TABLE links ADD COLUMN list_id TEXT");
+    if (!cols.includes("known_lists"))
+      this.db.exec("ALTER TABLE links ADD COLUMN known_lists TEXT");
   }
 
   close(): void {
@@ -112,9 +119,10 @@ export class State {
           content_key: string;
           tombstoned: number;
           cover_key: string | null;
+          folder: string | null;
         },
         []
-      >("SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key FROM links")
+      >("SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder FROM links")
       .all()
       .map((r) => ({
         bookmarkId: r.bookmark_id,
@@ -122,18 +130,58 @@ export class State {
         contentKey: r.content_key,
         tombstoned: r.tombstoned === 1,
         coverKey: r.cover_key,
+        folder: r.folder,
       }));
   }
 
   putLink(l: BookLink, now: number): void {
     this.db
       .query(
-        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key, folder)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (bookmark_id) DO UPDATE SET
-           book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6`,
+           book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6,
+           folder = ?7`,
       )
-      .run(l.bookmarkId, l.bookHash, l.contentKey, l.tombstoned ? 1 : 0, now, l.coverKey ?? null);
+      .run(
+        l.bookmarkId,
+        l.bookHash,
+        l.contentKey,
+        l.tombstoned ? 1 : 0,
+        now,
+        l.coverKey ?? null,
+        l.folder ?? null,
+      );
+  }
+
+  setFolder(bookmarkId: string, folder: string, now: number): void {
+    this.db
+      .query("UPDATE links SET folder = ?2, updated_at = ?3 WHERE bookmark_id = ?1")
+      .run(bookmarkId, folder, now);
+  }
+
+  /** The list each linked bookmark's book is filed under (see folders.ts `chooseList`). */
+  listChoices(): Map<string, ListChoice> {
+    const rows = this.db
+      .query<{ bookmark_id: string; list_id: string | null; known_lists: string }, []>(
+        "SELECT bookmark_id, list_id, known_lists FROM links WHERE known_lists IS NOT NULL",
+      )
+      .all();
+    return new Map(
+      rows.map((r) => [
+        r.bookmark_id,
+        { listId: r.list_id, known: JSON.parse(r.known_lists) as string[] },
+      ]),
+    );
+  }
+
+  /** No-op for a bookmark with no link yet; its choice is remade the same way next pass. */
+  setListChoice(bookmarkId: string, c: ListChoice, now: number): void {
+    this.db
+      .query(
+        "UPDATE links SET list_id = ?2, known_lists = ?3, updated_at = ?4 WHERE bookmark_id = ?1",
+      )
+      .run(bookmarkId, c.listId, JSON.stringify(c.known), now);
   }
 
   setCoverKey(bookmarkId: string, coverKey: string, now: number): void {
