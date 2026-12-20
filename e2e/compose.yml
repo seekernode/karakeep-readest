@@ -1,0 +1,54 @@
+# Throwaway servers for `just e2e`: a real Karakeep, the bridge's webhook listener,
+# and a static site that serves the synthetic articles. The Readest sync server is
+# not defined here: `E2E_READEST_COMPOSE` names a compose file that adds a service
+# called `readest` (see README, "End-to-end tests").
+# Karakeep has no Chrome here; its crawler falls back to a plain HTTP fetch, which
+# is enough for a static page. Nothing is published beyond 127.0.0.1.
+name: karakeep-readest-e2e
+
+x-bun: &bun
+  image: oven/bun:1.5.0-slim
+  working_dir: /app
+  volumes:
+    - ..:/app:ro
+
+services:
+  karakeep:
+    # Pin to the Karakeep release the bridge's spec was verified against.
+    image: ghcr.io/karakeep-app/karakeep:0.36.0
+    environment:
+      DATA_DIR: /data
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: e2e-only-not-a-secret-e2e-only-not-a-secret
+      # Karakeep refuses to crawl or call webhooks on private addresses unless the
+      # hostname is allowlisted; both compose neighbours are private.
+      CRAWLER_ALLOWED_INTERNAL_HOSTNAMES: fixtures,bridge
+      CRAWLER_STORE_SCREENSHOT: "false"
+      CRAWLER_FULL_PAGE_ARCHIVE: "false"
+    tmpfs:
+      - /data
+    ports:
+      - "127.0.0.1::3000"
+
+  fixtures:
+    <<: *bun
+    command: ["bun", "e2e/fixtures/serve.ts"]
+
+  bridge:
+    <<: *bun
+    command: ["bun", "src/cli.ts", "serve"]
+    environment:
+      KARAKEEP_URL: http://karakeep:3000
+      KARAKEEP_API_KEY: ${E2E_KARAKEEP_API_KEY:-unset}
+      READEST_URL: http://readest:8080
+      READEST_EMAIL: ${E2E_READEST_EMAIL:-unset}
+      READEST_PASSWORD: ${E2E_READEST_PASSWORD:-unset}
+      WEBHOOK_SECRET: e2e-webhook-secret-0123456789abcdef
+      STATE_DB: /state/state.db
+      LISTEN_HOST: 0.0.0.0
+      LISTEN_PORT: "8787"
+    tmpfs:
+      - /state
+    ports:
+      - "127.0.0.1::8787"
+    profiles: [bridge]

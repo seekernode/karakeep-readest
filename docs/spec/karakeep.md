@@ -59,3 +59,15 @@ A highlight is `{bookmarkId, startOffset, endOffset, color, text, prefix, suffix
 - Karakeep refuses to call loopback, private, link-local and carrier-grade NAT
   addresses (`apps/workers/network.ts:16`) unless the target hostname is listed in
   `CRAWLER_ALLOWED_INTERNAL_HOSTNAMES` (`packages/shared/config.ts:344`).
+- No REST endpoint manages webhooks, but the tRPC one accepts an API key:
+  `POST <KARAKEEP_URL>/api/trpc/webhooks.create` with `Authorization: Bearer <API key>`
+  and body `{"json": {"url", "events": [...], "token"}}`. `just e2e` sets its webhook up
+  this way and proves archive fires `edited`.
+
+## Test-only calls (`just e2e`)
+
+- Sign-up: `POST <KARAKEEP_URL>/api/auth/sign-up/email` `{name, email, password}` with an
+  `Origin` matching `NEXTAUTH_URL`; the first account is admin.
+- API key: tRPC `apiKeys.exchange` `{keyName, email, password}`, no auth header.
+- With no browser configured Karakeep logs "Running in browserless mode" and crawls with
+  a plain HTTP fetch, which is enough for a static page.

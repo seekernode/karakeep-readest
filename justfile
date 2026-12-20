@@ -4,7 +4,7 @@ test:
 
 # Full-cycle test against real Karakeep and Readest servers started locally
 e2e:
-    bun test e2e
+    bun test --timeout 120000 e2e
 
 typecheck:
     bunx tsc --noEmit

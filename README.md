@@ -40,6 +40,22 @@ Status: under construction.
 | `rebuild [--dry-run]` | recreate the state database from both servers |
 | `doctor` | check configuration, both servers, the state database and the webhook secret |
 
+## End-to-end tests
+
+`just e2e` starts a real Karakeep (pinned to the release the spec was checked against),
+the bridge's webhook listener and a static site with synthetic articles in Docker, then
+runs the whole cycle: save a link, see the book arrive through the webhook, highlight,
+finish, delete, archive and unarchive. It needs Docker and a Readest sync server, which
+you supply as a compose file named by `E2E_READEST_COMPOSE`. That file adds one service
+called `readest` that:
+
+- serves the Readest sync API (`/auth/v1`, `/api/sync`, `/api/storage`) on port 8080,
+  published on `127.0.0.1` with a random host port (`"127.0.0.1::8080"`)
+- accepts sign-ups at `/auth/v1/signup` and answers `/auth/v1/health`
+- issues storage URLs under `http://readest:8080`, so the bridge container can reach them
+
+`E2E_KEEP=1` leaves the stack running after the tests for debugging.
+
 ## License
 
 AGPL-3.0. The book fingerprint is ported from Readest, which is AGPL-3.0.

@@ -1,0 +1,325 @@
+// Full cycle against real servers started by e2e/compose.yml: a link saved in
+// Karakeep becomes a Readest book, a Readest highlight becomes a Karakeep
+// highlight at the right offsets, finishing or deleting a book archives the
+// bookmark, and archive/unarchive in Karakeep tombstones/resurrects the book.
+// Needs docker and E2E_READEST_COMPOSE (see README, "End-to-end tests").
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
+import { httpReadest, type Readest, type ReadestBook } from "../src/readest";
+
+const READEST_COMPOSE = process.env.E2E_READEST_COMPOSE ?? "";
+const COMPOSE = [
+  "docker",
+  "compose",
+  "-f",
+  `${import.meta.dir}/compose.yml`,
+  "-f",
+  READEST_COMPOSE,
+];
+const WEBHOOK_SECRET = "e2e-webhook-secret-0123456789abcdef";
+const KK_USER = { name: "E2E", email: "e2e@example.com", password: "e2e-password-1234" };
+const RD_USER = { email: "reader@example.com", password: "reader-password-1234" };
+const QUOTE = "the fishermen say the faded colours are easier on tired eyes at dawn";
+const KEEP_STACK = process.env.E2E_KEEP === "1";
+
+let env: Record<string, string> = {};
+let karakeepUrl = "";
+let readestUrl = "";
+let bridgeUrl = "";
+let apiKey = "";
+let readest: Readest;
+
+function compose(args: string[], extraEnv: Record<string, string> = {}): string {
+  const p = Bun.spawnSync([...COMPOSE, ...args], {
+    env: { ...process.env, ...env, ...extraEnv },
+    stderr: "pipe",
+  });
+  if (p.exitCode !== 0) {
+    throw new Error(`docker compose ${args.join(" ")} failed:\n${p.stderr.toString()}`);
+  }
+  return p.stdout.toString();
+}
+
+function hostPort(service: string, port: number): string {
+  const out = compose(["port", service, String(port)]).trim();
+  return `http://${out.replace("0.0.0.0", "127.0.0.1")}`;
+}
+
+async function waitFor<T>(
+  what: string,
+  fn: () => Promise<T | null | undefined | false>,
+  timeoutMs = 60_000,
+  stepMs = 500,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown = null;
+  while (Date.now() < deadline) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      last = e;
+    }
+    await Bun.sleep(stepMs);
+  }
+  throw new Error(`timed out waiting for ${what}${last ? `: ${last}` : ""}`);
+}
+
+async function kk(method: string, path: string, body?: unknown): Promise<Response> {
+  const res = await fetch(`${karakeepUrl}/api/v1${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+  return res;
+}
+
+async function trpc(path: string, input: unknown, auth = true): Promise<unknown> {
+  const res = await fetch(`${karakeepUrl}/api/trpc/${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(auth ? { Authorization: `Bearer ${apiKey}` } : {}),
+    },
+    body: JSON.stringify({ json: input }),
+  });
+  if (!res.ok) throw new Error(`trpc ${path}: ${res.status} ${await res.text()}`);
+  return ((await res.json()) as { result: { data: { json: unknown } } }).result.data.json;
+}
+
+interface Bookmark {
+  id: string;
+  archived: boolean;
+  content: { type: string; htmlContent?: string | null; crawlStatus?: string };
+}
+
+const getBookmark = async (id: string) =>
+  (await (await kk("GET", `/bookmarks/${id}?includeContent=true`)).json()) as Bookmark;
+
+async function saveLink(path: string): Promise<string> {
+  const res = await kk("POST", "/bookmarks", { type: "link", url: `http://fixtures/${path}` });
+  return ((await res.json()) as { id: string }).id;
+}
+
+async function bookFor(bookmarkId: string): Promise<ReadestBook | undefined> {
+  return (await readest.pullBooks()).find((b) => b.metadata?.karakeepId === bookmarkId);
+}
+
+/** One sync pass; waits out a webhook-triggered pass that holds the lock. */
+function sync(): string {
+  for (let i = 0; i < 30; i++) {
+    const out = compose(["exec", "-T", "bridge", "bun", "src/cli.ts", "sync"]);
+    if (!out.includes("another sync is running")) return out;
+    Bun.sleepSync(1_000);
+  }
+  throw new Error("sync lock never freed");
+}
+
+async function readestPush(payload: { books?: unknown[]; notes?: unknown[] }): Promise<void> {
+  const login = await fetch(`${readestUrl}/auth/v1/token?grant_type=password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(RD_USER),
+  });
+  const { access_token } = (await login.json()) as { access_token: string };
+  const res = await fetch(`${readestUrl}/api/sync`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ books: [], notes: [], configs: [], ...payload }),
+  });
+  if (!res.ok) throw new Error(`readest push: ${res.status} ${await res.text()}`);
+}
+
+beforeAll(async () => {
+  if (!READEST_COMPOSE) throw new Error("set E2E_READEST_COMPOSE (see README)");
+  compose(["--profile", "bridge", "down", "-v", "--remove-orphans"]);
+  compose(["up", "-d", "--wait", "karakeep", "readest", "fixtures"]);
+  karakeepUrl = hostPort("karakeep", 3000);
+  readestUrl = hostPort("readest", 8080);
+
+  await waitFor("karakeep", async () => (await fetch(`${karakeepUrl}/api/health`)).ok, 120_000);
+  await waitFor("readest", async () => (await fetch(`${readestUrl}/auth/v1/health`)).ok);
+
+  const signUp = await fetch(`${karakeepUrl}/api/auth/sign-up/email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+    body: JSON.stringify(KK_USER),
+  });
+  if (!signUp.ok) throw new Error(`karakeep sign-up: ${signUp.status} ${await signUp.text()}`);
+  const key = (await trpc(
+    "apiKeys.exchange",
+    { keyName: "e2e", email: KK_USER.email, password: KK_USER.password },
+    false,
+  )) as { key: string };
+  apiKey = key.key;
+
+  const rd = await fetch(`${readestUrl}/auth/v1/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(RD_USER),
+  });
+  if (!rd.ok) throw new Error(`readest sign-up: ${rd.status} ${await rd.text()}`);
+  readest = httpReadest(readestUrl, { authUrl: readestUrl, anonKey: null, ...RD_USER });
+
+  env = {
+    E2E_KARAKEEP_API_KEY: apiKey,
+    E2E_READEST_EMAIL: RD_USER.email,
+    E2E_READEST_PASSWORD: RD_USER.password,
+  };
+  compose(["--profile", "bridge", "up", "-d", "bridge"]);
+  bridgeUrl = hostPort("bridge", 8787);
+  await waitFor("bridge", async () => (await fetch(`${bridgeUrl}/healthz`)).ok);
+
+  await trpc("webhooks.create", {
+    url: "http://bridge:8787/webhook",
+    events: ["created", "edited", "crawled", "deleted"],
+    token: WEBHOOK_SECRET,
+  });
+}, 240_000);
+
+afterAll(() => {
+  if (!KEEP_STACK) compose(["--profile", "bridge", "down", "-v", "--remove-orphans"]);
+});
+
+describe("webhook listener", () => {
+  test("rejects a call without the secret", async () => {
+    const none = await fetch(`${bridgeUrl}/webhook`, { method: "POST", body: "{}" });
+    expect(none.status).toBe(401);
+    const wrong = await fetch(`${bridgeUrl}/webhook`, {
+      method: "POST",
+      headers: { Authorization: "Bearer not-the-secret-not-the-secret-xx" },
+      body: "{}",
+    });
+    expect(wrong.status).toBe(401);
+  });
+});
+
+describe("full cycle", () => {
+  let bookmarkId = "";
+  let hash = "";
+
+  test("a saved link reaches the Readest shelf through the webhook within 30 s", async () => {
+    bookmarkId = await saveLink("article.html");
+    const started = Date.now();
+    const book = await waitFor("book on the shelf", () => bookFor(bookmarkId), 30_000, 1_000);
+    process.stdout.write(`  shelf latency: ${((Date.now() - started) / 1000).toFixed(1)} s\n`);
+    hash = book.hash;
+    expect(book.title).toBe("A Field Guide to Quiet Lighthouses");
+    expect(book.groupName).toBe("Karakeep");
+    expect(book.format).toBe("HTML");
+    expect(book.deletedAt ?? null).toBeNull();
+    expect(book.uploadedAt).toBeGreaterThan(0);
+  }, 40_000);
+
+  test("a Readest highlight lands in Karakeep at the quote's offsets", async () => {
+    const t = Date.now();
+    await readestPush({
+      notes: [
+        {
+          bookHash: hash,
+          id: "e2enote1",
+          type: "annotation",
+          style: "highlight",
+          color: "yellow",
+          text: QUOTE,
+          note: "easier at dawn",
+          cfi: "epubcfi(/6/2!/4/8,/1:40,/1:108)",
+          xpointer0: "/body/DocFragment[1]/body/p[4]/text().40",
+          createdAt: t,
+          updatedAt: t,
+        },
+      ],
+    });
+    sync();
+
+    const res = await kk("GET", `/bookmarks/${bookmarkId}/highlights`);
+    const { highlights } = (await res.json()) as {
+      highlights: { startOffset: number; endOffset: number; text: string; note: string | null }[];
+    };
+    expect(highlights).toHaveLength(1);
+    const h = highlights[0];
+    expect(h?.text).toBe(QUOTE);
+    expect(h?.note).toBe("easier at dawn");
+
+    // Karakeep counts offsets over the text nodes of the stored article HTML.
+    const html = (await getBookmark(bookmarkId)).content.htmlContent ?? "";
+    const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+    const text = document.body.textContent ?? "";
+    expect(text.slice(h?.startOffset, h?.endOffset)).toBe(QUOTE);
+  });
+
+  test("deleting the note in Readest removes the bridge's Karakeep highlight", async () => {
+    const t = Date.now();
+    await readestPush({
+      notes: [
+        {
+          bookHash: hash,
+          id: "e2enote1",
+          type: "annotation",
+          style: "highlight",
+          color: "yellow",
+          text: QUOTE,
+          note: "easier at dawn",
+          cfi: "epubcfi(/6/2!/4/8,/1:40,/1:108)",
+          createdAt: t,
+          updatedAt: t,
+          deletedAt: t,
+        },
+      ],
+    });
+    sync();
+    const res = await kk("GET", `/bookmarks/${bookmarkId}/highlights`);
+    expect(((await res.json()) as { highlights: unknown[] }).highlights).toHaveLength(0);
+  });
+
+  test("marking the book finished archives the bookmark", async () => {
+    const book = await bookFor(bookmarkId);
+    if (!book) throw new Error("book missing");
+    const t = Date.now();
+    await readestPush({
+      books: [{ ...book, readingStatus: "finished", readingStatusUpdatedAt: t, updatedAt: t }],
+    });
+    sync();
+    expect((await getBookmark(bookmarkId)).archived).toBe(true);
+    const after = await waitFor("book tombstoned", async () => {
+      const b = await bookFor(bookmarkId);
+      return b?.deletedAt ? b : null;
+    });
+    expect(after.deletedAt).toBeGreaterThan(0);
+  }, 30_000);
+
+  test("unarchiving in Karakeep brings the book back as unread", async () => {
+    await kk("PATCH", `/bookmarks/${bookmarkId}`, { archived: false });
+    sync();
+    const b = await bookFor(bookmarkId);
+    expect(b?.deletedAt ?? null).toBeNull();
+    expect(b?.readingStatus).toBe("unread");
+    expect(b?.hash).toBe(hash);
+  });
+
+  test("archiving in Karakeep removes the book from the shelf", async () => {
+    await kk("PATCH", `/bookmarks/${bookmarkId}`, { archived: true });
+    sync();
+    expect((await bookFor(bookmarkId))?.deletedAt).toBeGreaterThan(0);
+  });
+
+  test("deleting a book in Readest archives its bookmark", async () => {
+    const id = await saveLink("second.html");
+    await waitFor("second article crawled", async () => {
+      const b = await getBookmark(id);
+      return b.content.htmlContent ? b : null;
+    });
+    sync();
+    const book = await waitFor("second book", () => bookFor(id));
+    const t = Date.now();
+    await readestPush({ books: [{ ...book, deletedAt: t, updatedAt: t }] });
+    sync();
+    expect((await getBookmark(id)).archived).toBe(true);
+  }, 60_000);
+
+  test("a second pass right after changes nothing", () => {
+    sync();
+    expect(sync()).toContain("nothing to do");
+  });
+});
