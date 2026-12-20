@@ -25,7 +25,9 @@ Status: under construction.
 5. The first sync of a long reading list uploads `MAX_UPLOADS_PER_RUN` books per pass
    (25 by default), so the folder fills in over several passes.
 6. Optional: run `karakeep-readest serve` and add a Karakeep webhook (Settings >
-   Webhooks) pointing at it, with the webhook secret as its token. Karakeep refuses to
+   Webhooks) pointing at it, with the webhook secret as its token. Subscribe to
+   `crawled` at least (plus `created`, `edited`, `deleted`): a new link has no text
+   until it is crawled, so `created` alone finds nothing to upload. Karakeep refuses to
    call private addresses unless the listener's hostname is in its
    `CRAWLER_ALLOWED_INTERNAL_HOSTNAMES`.
 
