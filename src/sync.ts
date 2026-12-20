@@ -9,7 +9,7 @@ import {
 } from "./article";
 import { coverKey, makeCover } from "./cover";
 import { groupIdFor, partialMD5 } from "./fingerprint";
-import { chooseList, type ListChoice, listFolders } from "./folders";
+import { chooseList, folderTarget, type KList, type ListChoice, listFolders } from "./folders";
 import type { HighlightColor, Karakeep } from "./karakeep";
 import { karakeepText, locate } from "./locate";
 import { type Action, type KBookmark, plan, type RNote } from "./planner";
@@ -59,6 +59,7 @@ function actionKey(a: Action): string {
     case "cover":
       return `cover:${a.bookmarkId}`;
     case "folder":
+    case "list-move":
       return `folder:${a.bookmarkId}`;
     default:
       return bookmarkKey(a.bookmarkId);
@@ -76,8 +77,12 @@ export function describe(a: Action): string {
       return `delete-highlight note=${a.noteId} highlight=${a.highlightId}`;
     case "archive":
       return `archive ${a.bookmarkId} (${a.reason})`;
-    case "folder":
-      return `${a.push ? "move" : "record folder of"} ${a.bookmarkId} to ${a.groupName}`;
+    case "folder": {
+      const what = `${a.push ? "move" : "record folder of"} ${a.bookmarkId} to ${a.groupName}`;
+      return a.conflict ? `${what} (conflict: Readest had ${a.conflict}; Karakeep wins)` : what;
+    }
+    case "list-move":
+      return `move ${a.bookmarkId} in Karakeep to the list of ${a.groupName}`;
     default:
       return `${a.kind} ${a.bookmarkId}`;
   }
@@ -212,6 +217,8 @@ interface Filing {
   /** The folder each unarchived bookmark's book belongs in. */
   folder: Map<string, string>;
   choice: Map<string, ListChoice>;
+  /** Every Karakeep list, plus those made this pass. */
+  lists: KList[];
 }
 
 /**
@@ -226,9 +233,11 @@ async function folderFiling(
 ): Promise<Filing | null> {
   const { karakeep, groupName: root, log } = deps;
   let folders: Map<string, string>;
+  let lists: KList[];
   const member = new Map<string, string[]>();
   try {
-    folders = listFolders(await karakeep.listLists(), root);
+    lists = await karakeep.listLists();
+    folders = listFolders(lists, root);
     for (const listId of folders.keys())
       for (const id of await karakeep.listBookmarkIds(listId))
         member.set(id, [...(member.get(id) ?? []), listId]);
@@ -236,7 +245,7 @@ async function folderFiling(
     log(`folders: could not read Karakeep lists, no book moves this pass: ${errorMessage(e)}`);
     return null;
   }
-  const out: Filing = { folder: new Map(), choice: new Map() };
+  const out: Filing = { folder: new Map(), choice: new Map(), lists };
   for (const kb of kbookmarks) {
     if (kb.state !== "unarchived") continue;
     const c = chooseList(member.get(kb.id) ?? [], prev.get(kb.id) ?? null, folders);
@@ -301,9 +310,55 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
           groupName: a.groupName,
           groupUpdatedAt: now(),
         });
+      if (a.conflict)
+        state.recordConflict({
+          bookmarkId: a.bookmarkId,
+          readest: a.conflict,
+          karakeep: a.groupName,
+          at: now(),
+        });
       state.setFolder(a.bookmarkId, a.groupName, now());
       return;
+    case "list-move":
+      await moveInKarakeep(ctx, a.bookmarkId, a.groupName);
+      return;
   }
+}
+
+/**
+ * Mirrors a reader's move onto Karakeep: adds the bookmark to the folder's
+ * list, making it (and any missing parents) when there is none, and takes it
+ * out of the one list the bridge had filed it under. Its other lists are left
+ * alone, and no list is ever deleted. The add comes first, so a failure part
+ * way leaves the bookmark in both lists rather than in neither.
+ */
+async function moveInKarakeep(ctx: Ctx, bookmarkId: string, groupName: string): Promise<void> {
+  const { karakeep, state, now, groupName: root } = ctx.deps;
+  const filing = ctx.filing;
+  if (!filing) throw new Error("folders are not loaded this pass");
+  let target: string | null = null;
+  if (groupName !== root) {
+    const t = folderTarget(filing.lists, root, groupName);
+    if ("listId" in t) target = t.listId;
+    else {
+      let parentId = t.parentId;
+      for (const name of t.create) {
+        const made = await karakeep.createList({ name, parentId });
+        filing.lists.push(made);
+        parentId = made.id;
+      }
+      target = parentId;
+    }
+  }
+  const prev = filing.choice.get(bookmarkId);
+  const from = prev?.listId ?? null;
+  if (target && target !== from) await karakeep.addToList(target, bookmarkId);
+  if (from && from !== target) await karakeep.removeFromList(from, bookmarkId);
+  const known = new Set(prev?.known ?? []);
+  if (from) known.delete(from);
+  if (target) known.add(target);
+  filing.choice.set(bookmarkId, { listId: target, known: [...known].sort() });
+  state.setFolder(bookmarkId, groupName, now());
 }
 
 /**

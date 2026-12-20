@@ -64,6 +64,29 @@ describe("karakeep client", () => {
     ]);
   });
 
+  test("a new list is a manual one with an icon, under its parent", async () => {
+    const { fetch, calls } = fakeFetch(() =>
+      json({ id: "n", name: "Go", parentId: "t", type: "manual", icon: "x" }, 201),
+    );
+    const made = await httpKarakeep("https://k.example.com", "key", fetch).createList({
+      name: "Go",
+      parentId: "t",
+    });
+    expect(made).toEqual({ id: "n", name: "Go", parentId: "t", type: "manual" });
+    const body = JSON.parse(calls[0]?.body ?? "{}");
+    expect(calls[0]?.method).toBe("POST");
+    expect(body).toMatchObject({ name: "Go", parentId: "t", type: "manual" });
+    expect(body.icon).toBeTruthy();
+  });
+
+  test("taking a bookmark out of a list it is not in counts as done; other errors throw", async () => {
+    const k = (status: number) =>
+      httpKarakeep("https://k.example.com", "key", fakeFetch(() => json({}, status)).fetch);
+    await k(400).removeFromList("l", "b");
+    expect(k(404).removeFromList("l", "b")).rejects.toThrow();
+    expect(k(400).addToList("l", "b")).rejects.toThrow();
+  });
+
   test("a missing bookmark is null, not an error", async () => {
     const { fetch } = fakeFetch(() => json({ code: "NOT_FOUND" }, 404));
     expect(await httpKarakeep("https://k.example.com", "key", fetch).getBookmark("x")).toBeNull();

@@ -37,10 +37,22 @@ class FakeKarakeep implements Karakeep {
   addList(id: string, name: string, over: Partial<KList> = {}) {
     this.lists.set(id, { id, name, parentId: null, type: "manual", ...over });
   }
-  addToList(listId: string, bookmarkId: string) {
+  /** Lists made through the API, in order. */
+  created: string[] = [];
+  async createList(l: { name: string; parentId: string | null }) {
+    const id = `l${this.nextId++}`;
+    this.addList(id, l.name, { parentId: l.parentId });
+    this.created.push(id);
+    return { ...(this.lists.get(id) as KList) };
+  }
+  // Synchronous bodies, so a test can call them without awaiting.
+  async addToList(listId: string, bookmarkId: string) {
+    const l = this.lists.get(listId);
+    if (!l) throw new Error("404");
+    if (this.members.get(listId)?.includes(bookmarkId)) return;
     this.members.set(listId, [...(this.members.get(listId) ?? []), bookmarkId]);
   }
-  removeFromList(listId: string, bookmarkId: string) {
+  async removeFromList(listId: string, bookmarkId: string) {
     this.members.set(
       listId,
       (this.members.get(listId) ?? []).filter((id) => id !== bookmarkId),
@@ -683,6 +695,109 @@ describe("sync: folders", () => {
     const report = await sync();
     expect(report.failed).toEqual([]);
     expect(folderOf("a")).toBe("Karakeep");
+  });
+
+  const twoWay = async () => {
+    k.addList("t", "Tech");
+    k.addList("c", "Cooking");
+    k.addList("z", "Zines");
+    k.add("a");
+    k.addToList("t", "a");
+    k.addToList("z", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Tech");
+    const hash = hashOf("a");
+    r.addNote("n1", hash, "The closing paragraph");
+    Object.assign(bookOf("a"), { progress: [3, 10], readingStatus: "reading" });
+    await sync();
+    return { hash, files: [...r.files.keys()] };
+  };
+  const untouched = (hash: string, files: string[]) => {
+    expect(hashOf("a")).toBe(hash);
+    expect(bookOf("a")).toMatchObject({ progress: [3, 10], readingStatus: "reading" });
+    expect(r.notes.get("n1")?.deletedAt).toBeNull();
+    expect([...r.files.keys()]).toEqual(files);
+  };
+  const lists = (id: string) =>
+    [...k.members.entries()]
+      .filter(([, m]) => m.includes(id))
+      .map(([l]) => l)
+      .sort();
+
+  test("two-way: a reader's move changes only the list it was mirrored from", async () => {
+    const { hash, files } = await twoWay();
+    bookOf("a").groupName = "Karakeep/Cooking";
+    await sync();
+    expect(lists("a")).toEqual(["c", "z"]);
+    expect(folderOf("a")).toBe("Karakeep/Cooking");
+    expect((await sync()).planned).toEqual([]);
+    untouched(hash, files);
+  });
+
+  test("two-way: a new folder in Readest creates its list, once for every book moved there", async () => {
+    await twoWay();
+    k.add("b");
+    await sync();
+    bookOf("a").groupName = "Karakeep/Tech/Go";
+    bookOf("b").groupName = "Karakeep/Tech/Go";
+    await sync();
+    expect(k.created).toHaveLength(1);
+    const go = k.lists.get(k.created[0] as string) as KList;
+    expect(go).toMatchObject({ name: "Go", parentId: "t", type: "manual" });
+    expect(lists("a")).toEqual([go.id, "z"]);
+    expect(lists("b")).toEqual([go.id]);
+    expect((await sync()).planned).toEqual([]);
+    expect(folderOf("b")).toBe("Karakeep/Tech/Go");
+  });
+
+  test("two-way: moving a book to the root takes it out of its list, and it stays there", async () => {
+    await twoWay();
+    bookOf("a").groupName = "Karakeep";
+    await sync();
+    expect(lists("a")).toEqual(["z"]);
+    expect((await sync()).planned).toEqual([]);
+    expect(folderOf("a")).toBe("Karakeep");
+  });
+
+  test("two-way: when both sides moved a book, Karakeep wins and status can show it", async () => {
+    const { hash, files } = await twoWay();
+    bookOf("a").groupName = "Karakeep/Cooking";
+    k.removeFromList("t", "a");
+    k.addList("n", "News");
+    k.addToList("n", "a");
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/News");
+    expect(lists("a")).toEqual(["n", "z"]);
+    expect(state.conflicts()).toEqual([
+      {
+        bookmarkId: "a",
+        readest: "Karakeep/Cooking",
+        karakeep: "Karakeep/News",
+        at: expect.any(Number),
+      },
+    ]);
+    expect((await sync()).planned).toEqual([]);
+    untouched(hash, files);
+  });
+
+  test("two-way: a move into a smart list's folder fails visibly and changes nothing", async () => {
+    await twoWay();
+    k.addList("s", "Search", { type: "smart" });
+    bookOf("a").groupName = "Karakeep/Search";
+    const report = await sync();
+    expect(report.failed.map((f) => f.message)).toEqual([expect.stringContaining("smart list")]);
+    expect(lists("a")).toEqual(["t", "z"]);
+    expect(k.created).toEqual([]);
+    expect(folderOf("a")).toBe("Karakeep/Search");
+  });
+
+  test("one-way: a reader's move is put back and Karakeep is not touched", async () => {
+    await twoWay();
+    state.setSetting("folders", "one-way", 1);
+    bookOf("a").groupName = "Karakeep/Cooking";
+    await sync();
+    expect(folderOf("a")).toBe("Karakeep/Tech");
+    expect(lists("a")).toEqual(["t", "z"]);
   });
 
   test("a dry run records no list choice", async () => {

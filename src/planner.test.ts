@@ -634,16 +634,49 @@ describe("plan: folders", () => {
     expect(actions).toEqual([move("a", "h", `${R}/Tech`)]);
   });
 
-  test("two-way: a move inside the tree is not reverted", () => {
+  const toKarakeep = (bookmarkId: string, bookHash: string, groupName: string): Action => ({
+    kind: "list-move",
+    bookmarkId,
+    bookHash,
+    groupName,
+  });
+
+  test("two-way: a move inside the tree is sent to Karakeep, not reverted", () => {
+    for (const to of [`${R}/Cooking`, R, `${R}/Tech/New`])
+      expect(
+        plan(
+          filed({
+            bookmarks: [bm("a", { folder: `${R}/Tech` })],
+            books: [book("h", { groupName: to })],
+            links: [link("a", "h", { folder: `${R}/Tech` })],
+            modules: { folders: "two-way" },
+          }),
+        ),
+      ).toEqual([toKarakeep("a", "h", to)]);
+  });
+
+  test("two-way: when both sides moved the book, Karakeep wins and the conflict is named", () => {
     const actions = plan(
       filed({
-        bookmarks: [bm("a", { folder: `${R}/Tech` })],
+        bookmarks: [bm("a", { folder: `${R}/Zines` })],
         books: [book("h", { groupName: `${R}/Cooking` })],
         links: [link("a", "h", { folder: `${R}/Tech` })],
-        modules: { folders: "two-way" },
       }),
     );
-    expect(actions).toEqual([]);
+    expect(actions).toEqual([
+      { ...move("a", "h", `${R}/Zines`), conflict: `${R}/Cooking` } as Action,
+    ]);
+  });
+
+  test("two-way: both sides moving the book to the same folder is no conflict", () => {
+    const actions = plan(
+      filed({
+        bookmarks: [bm("a", { folder: `${R}/Zines` })],
+        books: [book("h", { groupName: `${R}/Zines` })],
+        links: [link("a", "h", { folder: `${R}/Tech` })],
+      }),
+    );
+    expect(actions).toEqual([move("a", "h", `${R}/Zines`, false)]);
   });
 
   test("folders off: no book is moved", () => {

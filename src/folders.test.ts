@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chooseList, inTree, type KList, listFolders } from "./folders";
+import { chooseList, folderTarget, inTree, type KList, listFolders } from "./folders";
 
 const list = (id: string, name: string, over: Partial<KList> = {}): KList => ({
   id,
@@ -98,7 +98,55 @@ describe("chooseList", () => {
     expect(chooseList(["t", "r"], prev, folders).listId).toBe("t");
   });
 
+  test("a book the reader filed at the root stays there while it is still in other lists", () => {
+    const prev = { listId: null, known: ["t"] };
+    expect(chooseList(["t"], prev, folders)).toEqual({ listId: null, known: ["t"] });
+    expect(chooseList(["t", "c"], prev, folders).listId).toBe("c");
+  });
+
   test("lists that are not folders (smart, unknown) are ignored", () => {
     expect(chooseList(["smart", "t"], null, folders)).toEqual({ listId: "t", known: ["t"] });
+  });
+});
+
+describe("folderTarget", () => {
+  const lists = [
+    list("t", "Tech"),
+    list("r", "Rust", { parentId: "t" }),
+    list("s", "Search", { type: "smart" }),
+  ];
+
+  test("a folder of an existing manual list resolves to it", () => {
+    expect(folderTarget(lists, "Karakeep", "Karakeep/Tech/Rust")).toEqual({ listId: "r" });
+  });
+
+  test("a new folder names the lists to create, under the deepest one that exists", () => {
+    expect(folderTarget(lists, "Karakeep", "Karakeep/Tech/Go/Generics")).toEqual({
+      parentId: "t",
+      create: ["Go", "Generics"],
+    });
+    expect(folderTarget(lists, "Karakeep", "Karakeep/Books")).toEqual({
+      parentId: null,
+      create: ["Books"],
+    });
+  });
+
+  test("a smart list can be a parent, never the target", () => {
+    expect(folderTarget(lists, "Karakeep", "Karakeep/Search/Kept")).toEqual({
+      parentId: "s",
+      create: ["Kept"],
+    });
+    expect(() => folderTarget(lists, "Karakeep", "Karakeep/Search")).toThrow("smart list");
+  });
+
+  test("two lists with the same path resolve to the lower id, every time", () => {
+    const dup = [list("b", "Tech"), list("a", "Tech")];
+    expect(folderTarget(dup, "Karakeep", "Karakeep/Tech")).toEqual({ listId: "a" });
+  });
+
+  test("the root, a path outside it, or an empty segment has no list", () => {
+    expect(() => folderTarget(lists, "Karakeep", "Karakeep")).toThrow();
+    expect(() => folderTarget(lists, "Karakeep", "Novels/Tech")).toThrow();
+    expect(() => folderTarget(lists, "Karakeep", "Karakeep//Tech")).toThrow("empty");
   });
 });

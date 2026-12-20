@@ -40,7 +40,16 @@ export interface Karakeep {
   listLists(): Promise<KList[]>;
   /** Ids of the bookmarks in a list, archived ones included. */
   listBookmarkIds(listId: string): Promise<string[]>;
+  /** Makes a manual list. There is deliberately no call that deletes one. */
+  createList(l: { name: string; parentId: string | null }): Promise<KList>;
+  /** Adds a bookmark to a manual list; one already in it counts as added. */
+  addToList(listId: string, bookmarkId: string): Promise<void>;
+  /** Takes a bookmark out of a list; one already out counts as removed. */
+  removeFromList(listId: string, bookmarkId: string): Promise<void>;
 }
+
+// Karakeep requires an icon on a new list; this is its web app's default.
+const NEW_LIST_ICON = "\u{1F4C1}";
 
 const PAGE_SIZE = 50;
 // Karakeep's cap per page (MAX_NUM_BOOKMARKS_PER_PAGE); list pages carry no content.
@@ -52,6 +61,9 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
   const api = `${baseUrl}/api/v1`;
   const auth = { Authorization: `Bearer ${apiKey}` };
   const json = { ...auth, "Content-Type": "application/json" };
+
+  const listMember = (listId: string, bookmarkId: string) =>
+    `${api}/lists/${encodeURIComponent(listId)}/bookmarks/${encodeURIComponent(bookmarkId)}`;
 
   async function asset(assetId: string, timeoutMs?: number): Promise<Response> {
     // A 307 points at a presigned URL that must be fetched without Karakeep credentials.
@@ -169,6 +181,32 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
         cursor = page.nextCursor;
       } while (cursor);
       return out;
+    },
+
+    async createList(l) {
+      const res = await request(fetchFn, "POST", `${api}/lists`, {
+        headers: json,
+        body: JSON.stringify({
+          name: l.name,
+          icon: NEW_LIST_ICON,
+          type: "manual",
+          parentId: l.parentId,
+        }),
+      });
+      const c = (await res.json()) as KList;
+      return { id: c.id, name: c.name, parentId: c.parentId ?? null, type: c.type ?? "manual" };
+    },
+
+    async addToList(listId, bookmarkId) {
+      await request(fetchFn, "PUT", listMember(listId, bookmarkId), { headers: auth });
+    },
+
+    async removeFromList(listId, bookmarkId) {
+      // 400 is Karakeep's answer for a bookmark that is not in the list.
+      await request(fetchFn, "DELETE", listMember(listId, bookmarkId), {
+        headers: auth,
+        allow: [400],
+      });
     },
 
     async deleteHighlight(id) {

@@ -103,8 +103,21 @@ export type Action =
   | { kind: "create-highlight"; bookmarkId: string; note: RNote }
   | { kind: "delete-highlight"; noteId: string; highlightId: string }
   | { kind: "cover"; bookmarkId: string; bookHash: string }
-  /** `push: false` when the book is already there and only the bridge's record needs it. */
-  | { kind: "folder"; bookmarkId: string; bookHash: string; groupName: string; push: boolean };
+  /**
+   * `push: false` when the book is already there and only the bridge's record
+   * needs it. `conflict` is the reader's folder when both sides moved the book
+   * since the last pass; Karakeep wins.
+   */
+  | {
+      kind: "folder";
+      bookmarkId: string;
+      bookHash: string;
+      groupName: string;
+      push: boolean;
+      conflict?: string;
+    }
+  /** Two-way: the reader moved the book to `groupName`; mirror it onto the bookmark's lists. */
+  | { kind: "list-move"; bookmarkId: string; bookHash: string; groupName: string };
 
 const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
 
@@ -220,7 +233,7 @@ export function plan(s: PlanInput): Action[] {
         root: s.folderRoot,
         mode: m.folders,
       });
-      if (f) folderActions.push({ kind: "folder", bookmarkId: id, bookHash: l.bookHash, ...f });
+      if (f) folderActions.push({ bookmarkId: id, bookHash: l.bookHash, ...f });
     }
   }
 
@@ -228,19 +241,27 @@ export function plan(s: PlanInput): Action[] {
 }
 
 /**
- * Where a live book should go, given where it is (`current`) and where the
- * bridge last put it (`filed`). A book taken out of the Karakeep tree is the
- * reader's to keep where it is. In two-way mode a move inside the tree is the
- * reader's choice too, so it is never reverted here.
+ * What to do about a live book's folder, given where Karakeep wants it
+ * (`want`), where it is (`current`) and where the bridge last put it
+ * (`filed`). A book taken out of the Karakeep tree is the reader's to keep
+ * where it is. A move inside the tree is put back in one-way mode and sent to
+ * Karakeep in two-way mode, unless Karakeep moved the book too: then Karakeep,
+ * the master copy, wins.
  */
 function fileBook(
   want: string,
   current: string | null,
   filed: string,
   o: { root: string; mode: FolderMode },
-): { groupName: string; push: boolean } | null {
-  if (current === want) return filed === want ? null : { groupName: want, push: false };
+):
+  | { kind: "folder"; groupName: string; push: boolean; conflict?: string }
+  | { kind: "list-move"; groupName: string }
+  | null {
+  if (current === want)
+    return filed === want ? null : { kind: "folder", groupName: want, push: false };
   if (!inTree(current, o.root)) return null;
-  if (o.mode === "two-way" && current !== filed) return null;
-  return { groupName: want, push: true };
+  const push = { kind: "folder" as const, groupName: want, push: true };
+  if (current === filed || o.mode === "one-way") return push;
+  if (want !== filed) return { ...push, conflict: current as string };
+  return { kind: "list-move", groupName: current as string };
 }

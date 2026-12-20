@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { imageType } from "../src/cover";
-import { partialMD5 } from "../src/fingerprint";
+import { groupIdFor, partialMD5 } from "../src/fingerprint";
 import { httpReadest, type Readest, type ReadestBook } from "../src/readest";
 
 const READEST_COMPOSE = process.env.E2E_READEST_COMPOSE ?? "";
@@ -146,6 +146,15 @@ async function readestCover(hash: string): Promise<Uint8Array> {
 
 async function karakeepAsset(id: string): Promise<Uint8Array> {
   return new Uint8Array(await (await kk("GET", `/assets/${id}`)).arrayBuffer());
+}
+
+async function readestPull(type: "notes" | "configs"): Promise<Record<string, unknown>[]> {
+  const token = await readestToken();
+  const res = await fetch(`${readestUrl}/api/sync?since=0&type=${type}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`readest pull: ${res.status} ${await res.text()}`);
+  return ((await res.json()) as Record<string, Record<string, unknown>[]>)[type] ?? [];
 }
 
 async function readestPush(payload: { books?: unknown[]; notes?: unknown[] }): Promise<void> {
@@ -374,6 +383,120 @@ describe("full cycle", () => {
   }, 60_000);
 
   test("a second pass right after changes nothing", () => {
+    sync();
+    expect(sync()).toContain("nothing to do");
+  });
+});
+
+describe("folders, both ways", () => {
+  let id = "";
+  let hash = "";
+  const lists: Record<string, string> = {};
+  const NOTE = "e2efoldernote";
+
+  const makeList = async (name: string, parentId: string | null = null) =>
+    ((await (await kk("POST", "/lists", { name, icon: "x", parentId })).json()) as { id: string })
+      .id;
+  const listsOf = async (bookmarkId: string) =>
+    (
+      (await (await kk("GET", `/bookmarks/${bookmarkId}/lists`)).json()) as {
+        lists: { id: string; name: string; parentId: string | null }[];
+      }
+    ).lists;
+  const moveInReadest = async (groupName: string) => {
+    const book = (await bookFor(id)) as ReadestBook;
+    const t = Date.now();
+    await readestPush({
+      books: [
+        { ...book, groupName, groupId: groupIdFor(groupName), groupUpdatedAt: t, updatedAt: t },
+      ],
+    });
+  };
+  const invariants = async () => {
+    const book = (await bookFor(id)) as ReadestBook;
+    expect(book.hash).toBe(hash);
+    expect(book.deletedAt ?? null).toBeNull();
+    const note = (await readestPull("notes")).find((n) => n.id === NOTE);
+    expect(note?.deleted_at ?? null).toBeNull();
+    expect(note?.text).toBe(QUOTE);
+    const config = (await readestPull("configs")).find((c) => c.book_hash === hash);
+    expect(JSON.parse(String(config?.progress))).toEqual([4, 12]);
+    expect(config?.location).toBe("epubcfi(/6/2!/4/6)");
+  };
+
+  test("a link in a list is filed under that list's folder", async () => {
+    lists.tech = await makeList("Tech");
+    lists.cooking = await makeList("Cooking");
+    id = await saveLink("article.html?folders");
+    await waitFor("article crawled", async () => (await getBookmark(id)).content.htmlContent);
+    await kk("PUT", `/lists/${lists.tech}/bookmarks/${id}`);
+    sync();
+    const book = await waitFor("book filed", async () => {
+      const b = await bookFor(id);
+      return b?.groupName === "Karakeep/Tech" ? b : null;
+    });
+    hash = book.hash;
+    const t = Date.now();
+    await readestPush({
+      notes: [
+        {
+          bookHash: hash,
+          id: NOTE,
+          type: "annotation",
+          style: "highlight",
+          color: "yellow",
+          text: QUOTE,
+          note: "",
+          cfi: "epubcfi(/6/2!/4/8,/1:40,/1:108)",
+          createdAt: t,
+          updatedAt: t,
+        },
+      ],
+      configs: [
+        { bookHash: hash, progress: [4, 12], location: "epubcfi(/6/2!/4/6)", updatedAt: t },
+      ],
+    });
+    sync();
+    await invariants();
+  }, 60_000);
+
+  test("moving the book in Readest moves the link to that list only", async () => {
+    await moveInReadest("Karakeep/Cooking");
+    sync();
+    expect((await listsOf(id)).map((l) => l.id)).toEqual([lists.cooking as string]);
+    expect((await bookFor(id))?.groupName).toBe("Karakeep/Cooking");
+    await invariants();
+  });
+
+  test("moving the link in Karakeep moves the book", async () => {
+    await kk("PUT", `/lists/${lists.tech}/bookmarks/${id}`);
+    await kk("DELETE", `/lists/${lists.cooking}/bookmarks/${id}`);
+    sync();
+    expect((await bookFor(id))?.groupName).toBe("Karakeep/Tech");
+    await invariants();
+  });
+
+  test("renaming the list renames the folder", async () => {
+    await kk("PATCH", `/lists/${lists.tech}`, { name: "Engineering" });
+    sync();
+    expect((await bookFor(id))?.groupName).toBe("Karakeep/Engineering");
+    await invariants();
+  });
+
+  test("a new folder in Readest becomes a nested Karakeep list", async () => {
+    await moveInReadest("Karakeep/Engineering/Rust");
+    sync();
+    const now = await listsOf(id);
+    expect(now.map((l) => [l.name, l.parentId])).toEqual([["Rust", lists.tech as string]]);
+    expect((await bookFor(id))?.groupName).toBe("Karakeep/Engineering/Rust");
+    await invariants();
+  });
+
+  test("no list was deleted, and a second pass changes nothing", async () => {
+    const all = ((await (await kk("GET", "/lists")).json()) as { lists: { id: string }[] }).lists;
+    expect(all.map((l) => l.id)).toEqual(
+      expect.arrayContaining([lists.tech as string, lists.cooking as string]),
+    );
     sync();
     expect(sync()).toContain("nothing to do");
   });

@@ -18,6 +18,15 @@ export interface ItemError {
   at: number;
 }
 
+/** A book both sides moved between two passes; Karakeep's folder won. */
+export interface FolderConflict {
+  bookmarkId: string;
+  /** The folder the reader had moved the book to. */
+  readest: string;
+  karakeep: string;
+  at: number;
+}
+
 export interface RunRecord {
   id: number;
   startedAt: number;
@@ -65,6 +74,12 @@ export class State {
         message  TEXT NOT NULL,
         attempts INTEGER NOT NULL,
         at       INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conflicts (
+        bookmark_id TEXT PRIMARY KEY,
+        readest     TEXT NOT NULL,
+        karakeep    TEXT NOT NULL,
+        at          INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS runs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,6 +197,26 @@ export class State {
         "UPDATE links SET list_id = ?2, known_lists = ?3, updated_at = ?4 WHERE bookmark_id = ?1",
       )
       .run(bookmarkId, c.listId, JSON.stringify(c.known), now);
+  }
+
+  /** Keeps the latest conflict per bookmark. */
+  recordConflict(c: FolderConflict): void {
+    this.db
+      .query(
+        `INSERT INTO conflicts (bookmark_id, readest, karakeep, at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (bookmark_id) DO UPDATE SET readest = ?2, karakeep = ?3, at = ?4`,
+      )
+      .run(c.bookmarkId, c.readest, c.karakeep, c.at);
+  }
+
+  /** Newest first; `since` keeps only those at or after it. */
+  conflicts(since = 0): FolderConflict[] {
+    return this.db
+      .query<FolderConflict, [number]>(
+        `SELECT bookmark_id AS bookmarkId, readest, karakeep, at FROM conflicts
+         WHERE at >= ?1 ORDER BY at DESC`,
+      )
+      .all(since);
   }
 
   setCoverKey(bookmarkId: string, coverKey: string, now: number): void {

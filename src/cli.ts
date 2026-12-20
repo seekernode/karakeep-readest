@@ -94,6 +94,8 @@ async function lockedSync(d: SyncDeps, dryRun: boolean): Promise<boolean> {
   }
 }
 
+const CONFLICT_DAYS = 7;
+
 function status(state: State): void {
   const links = state.links();
   const live = links.filter((l) => !l.tombstoned).length;
@@ -118,6 +120,14 @@ function status(state: State): void {
   const failures = state.noteFailures();
   out.push(`highlights that could not be placed: ${failures.length}`);
   for (const f of failures) out.push(`  note ${f.noteId} on ${f.bookmarkId}: ${f.reason}`);
+  const conflicts = state.conflicts(Date.now() - CONFLICT_DAYS * 86_400_000);
+  out.push(
+    `folder conflicts in the last ${CONFLICT_DAYS} days (Karakeep won): ${conflicts.length}`,
+  );
+  for (const c of conflicts)
+    out.push(
+      `  ${new Date(c.at).toISOString()} ${c.bookmarkId}: Readest had ${c.readest}, kept ${c.karakeep}`,
+    );
   const errors = state.errors();
   out.push(`items with errors: ${errors.length}`);
   for (const e of errors) out.push(`  ${e.key} ${e.action} x${e.attempts}: ${e.message}`);

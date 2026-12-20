@@ -8,7 +8,8 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
 - Your manual Karakeep lists become folders inside it: a link in list "Tech" is in
   `Karakeep/Tech`, a nested list "Rust" under it in `Karakeep/Tech/Rust`, and a link in
   no list in `Karakeep` itself. Moving a link between lists, or renaming a list, moves
-  the book; its highlights and reading progress stay.
+  the book, and moving a book between folders in Readest moves the link between lists;
+  its highlights and reading progress stay.
 - Each book's cover is the article's preview image. An article without one gets a cover
   with its title and site name, coloured by site. Books added before covers existed get
   theirs on later passes, without being re-uploaded.
@@ -70,7 +71,7 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
 | `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
 | `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
-| `folders` | `two-way` | `off`: lists are not read, new books go to the `Karakeep` folder and no book is moved. `one-way`: Karakeep decides; a book you move to another folder inside `Karakeep` is put back. `two-way`: a book you move inside `Karakeep` stays where you put it |
+| `folders` | `two-way` | `off`: lists are not read, new books go to the `Karakeep` folder and no book is moved. `one-way`: Karakeep decides; a book you move to another folder inside `Karakeep` is put back. `two-way`: a book you move inside `Karakeep` stays where you put it, and its link moves to that folder's list |
 
 ### Folders
 
@@ -83,6 +84,17 @@ karakeep-readest settings unset covers       # back to the env value or the defa
   it; when it is not, or on the first sync, the first folder by path, A to Z.
 - A book you move out of the `Karakeep` folder is yours: the bridge never moves it
   again, even after a recrawl. It moves it again only if you put it back inside.
+- Two-way, a book you move to another folder inside `Karakeep` adds its link to that
+  folder's list and takes it out of the one list the book was filed from; the link's
+  other lists are left alone. A folder with no list yet (Readest makes a folder when you
+  move a book into a new name) gets a new manual list, nested under the folder above it.
+  Moving a book to `Karakeep` itself takes the link out of that list, and the book stays
+  in `Karakeep` until the link joins another list. Renaming a folder in Readest moves
+  its books into a new list; the old list stays, empty.
+- The bridge never deletes a Karakeep list or bookmark. A folder whose list is a smart
+  list cannot take books: the move fails, shows in `status`, and nothing changes.
+- If both sides moved a book since the last sync, Karakeep wins: the book goes to the
+  folder of its Karakeep list, and `status` shows the conflict for a week.
 - Only the book's folder fields change on a move, never its file, fingerprint,
   highlights or reading progress. Books outside `Karakeep` are never touched.
 - If the lists cannot be read, that sync moves nothing and new books go to `Karakeep`;
