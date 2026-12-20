@@ -25,10 +25,22 @@ services:
       CRAWLER_ALLOWED_INTERNAL_HOSTNAMES: fixtures,bridge
       CRAWLER_STORE_SCREENSHOT: "false"
       CRAWLER_FULL_PAGE_ARCHIVE: "false"
+      # Search (and so the bridge's sync filter) needs Meilisearch.
+      MEILI_ADDR: http://meilisearch:7700
+      MEILI_MASTER_KEY: e2e-only-meili-key-e2e-only-meili-key
     tmpfs:
       - /data
     ports:
       - "127.0.0.1::3000"
+    depends_on: [meilisearch]
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.41.0
+    environment:
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_MASTER_KEY: e2e-only-meili-key-e2e-only-meili-key
+    tmpfs:
+      - /meili_data
 
   fixtures:
     <<: *bun
@@ -47,6 +59,8 @@ services:
       STATE_DB: /state/state.db
       LISTEN_HOST: 0.0.0.0
       LISTEN_PORT: "8787"
+      # The links the tests save carry no tags; the filter test sets its own query.
+      KR_SYNC_QUERY: "*"
     tmpfs:
       - /state
     ports:

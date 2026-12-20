@@ -109,10 +109,13 @@ async function bookFor(bookmarkId: string): Promise<ReadestBook | undefined> {
   return (await readest.pullBooks()).find((b) => b.metadata?.karakeepId === bookmarkId);
 }
 
+const bridgeCli = (...args: string[]) =>
+  compose(["exec", "-T", "bridge", "bun", "src/cli.ts", ...args]);
+
 /** One sync pass; waits out a webhook-triggered pass that holds the lock. */
-function sync(): string {
+function sync(...flags: string[]): string {
   for (let i = 0; i < 30; i++) {
-    const out = compose(["exec", "-T", "bridge", "bun", "src/cli.ts", "sync"]);
+    const out = bridgeCli("sync", ...flags);
     if (!out.includes("another sync is running")) return out;
     Bun.sleepSync(1_000);
   }
@@ -511,6 +514,33 @@ describe("folders and tags", () => {
     expect([...(book?.tags ?? [])].sort()).toEqual(["e2etag", "list:Engineering/Rust", "mine"]);
     await invariants();
   });
+
+  test("leaving the sync filter removes the book; matching again brings it back whole", async () => {
+    bridgeCli("settings", "set", "sync_query", "#e2ekeep");
+    // Every book on the shelf would go: held until confirmed.
+    expect(sync()).toContain("filter-held");
+    expect((await bookFor(id))?.deletedAt ?? null).toBeNull();
+    expect(bridgeCli("status")).toContain("HELD");
+
+    sync("--confirm-filter");
+    expect((await bookFor(id))?.deletedAt).toBeGreaterThan(0);
+    expect((await getBookmark(id)).archived).toBe(false);
+
+    await kk("POST", `/bookmarks/${id}/tags`, { tags: [{ tagName: "e2ekeep" }] });
+    // Karakeep indexes the new tag for search in the background.
+    await waitFor(
+      "book back on the shelf",
+      async () => {
+        sync();
+        return ((await bookFor(id))?.deletedAt ?? null) === null;
+      },
+      60_000,
+      2_000,
+    );
+    expect((await bookFor(id))?.groupName).toBe("Karakeep/Engineering/Rust");
+    await invariants();
+    bridgeCli("settings", "unset", "sync_query");
+  }, 90_000);
 
   test("no list was deleted, and a second pass changes nothing", async () => {
     const all = ((await (await kk("GET", "/lists")).json()) as { lists: { id: string }[] }).lists;
