@@ -52,6 +52,11 @@ describe("settings", () => {
     expect(() => normalise("covers", "sometimes")).toThrow();
   });
 
+  test("tags takes a mode, one-way unless asked", () => {
+    expect(normalise("tags", "Two-Way")).toBe("two-way");
+    expect(() => normalise("tags", "on")).toThrow("two-way");
+  });
+
   test("folders takes a mode, not on/off", () => {
     expect(resolveSettings({ KR_FOLDERS: "One-Way" }, {}).settings.folders).toBe("one-way");
     expect(normalise("folders", "OFF")).toBe("off");

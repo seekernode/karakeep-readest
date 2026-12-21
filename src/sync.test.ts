@@ -23,6 +23,7 @@ class FakeKarakeep implements Karakeep {
   failArchive = false;
   failLists = false;
   failSearch = false;
+  failTags = false;
   searches: string[] = [];
   lists = new Map<string, KList>();
   /** list id -> bookmark ids, in the order they were added. */
@@ -125,6 +126,17 @@ class FakeKarakeep implements Karakeep {
   untag(bookmarkId: string, name: string) {
     const b = this.bookmarks.get(bookmarkId) as KarakeepBookmark;
     b.tags = (b.tags ?? []).filter((t) => t.name !== name);
+  }
+  async attachTags(bookmarkId: string, names: string[]) {
+    if (this.failTags) throw new Error("karakeep unavailable");
+    for (const n of names) {
+      const has = this.bookmarks.get(bookmarkId)?.tags?.some((t) => t.name === n);
+      if (!has) this.tag(bookmarkId, n);
+    }
+  }
+  async detachTags(bookmarkId: string, tagIds: string[]) {
+    const b = this.bookmarks.get(bookmarkId) as KarakeepBookmark;
+    b.tags = (b.tags ?? []).filter((t) => !tagIds.includes(t.id));
   }
   async setArchived(id: string, archived: boolean) {
     if (this.failArchive) throw new Error("karakeep unavailable");
@@ -1034,6 +1046,97 @@ describe("sync: tags", () => {
     await sync();
     expect(tagsOf("a")).toEqual(["list:Cooking/Bread"]);
     expect((await sync()).planned).toEqual([]);
+  });
+});
+
+describe("sync: two-way tags", () => {
+  beforeEach(() => {
+    deps.settings = () =>
+      resolveSettings({ KR_SYNC_QUERY: "*", KR_TAGS: "two-way" }, state.storedSettings()).settings;
+  });
+
+  const tagsOf = (id: string) => bookOf(id).tags ?? [];
+  const inKarakeep = (id: string) => (k.bookmarks.get(id)?.tags ?? []).map((t) => t.name).sort();
+
+  test("a tag added and one removed in Readest follow in Karakeep; the book is otherwise untouched", async () => {
+    k.add("a");
+    k.tag("a", "keep");
+    k.tag("a", "drop", "ai");
+    await sync();
+    const hash = hashOf("a");
+    r.addNote("n1", hash, "The closing paragraph");
+    Object.assign(bookOf("a"), {
+      progress: [3, 10],
+      readingStatus: "reading",
+      tags: ["keep", "mine"],
+    });
+    const report = await sync();
+    expect(report.failed).toEqual([]);
+    expect(inKarakeep("a")).toEqual(["keep", "mine"]);
+    expect(tagsOf("a")).toEqual(["keep", "mine"]);
+    expect(hashOf("a")).toBe(hash);
+    expect(bookOf("a")).toMatchObject({ progress: [3, 10], readingStatus: "reading" });
+    expect(r.notes.get("n1")?.deletedAt).toBeNull();
+    expect((await sync()).planned).toEqual([]);
+
+    k.untag("a", "mine");
+    await sync();
+    expect(tagsOf("a")).toEqual(["keep"]);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("a failed call to Karakeep loses nothing: the next pass sends the change", async () => {
+    k.add("a");
+    await sync();
+    bookOf("a").tags = ["mine"];
+    k.failTags = true;
+    expect((await sync()).failed).toHaveLength(1);
+    expect(tagsOf("a")).toEqual(["mine"]);
+    k.failTags = false;
+    await sync();
+    expect(inKarakeep("a")).toEqual(["mine"]);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("a tag edit survives a folder move and a recrawl in the same pass", async () => {
+    k.addList("t", "Tech");
+    k.addList("c", "Cooking");
+    k.add("a");
+    k.tag("a", "old");
+    k.addToList("t", "a");
+    await sync();
+    Object.assign(bookOf("a"), { groupName: "Karakeep/Cooking", tags: ["list:Tech", "moved"] });
+    await sync();
+    expect(inKarakeep("a")).toEqual(["moved"]);
+    expect([...tagsOf("a")].sort()).toEqual(["list:Cooking", "moved"]);
+
+    bookOf("a").tags = ["list:Cooking", "crawled"];
+    (k.bookmarks.get("a") as KarakeepBookmark).content.htmlContent = `${ARTICLE}<p>More.</p>`;
+    await sync();
+    expect(inKarakeep("a")).toEqual(["crawled"]);
+    expect([...tagsOf("a")].sort()).toEqual(["crawled", "list:Cooking"]);
+    expect((await sync()).planned).toEqual([]);
+  });
+
+  test("a dry run plans the change and sends nothing", async () => {
+    k.add("a");
+    await sync();
+    bookOf("a").tags = ["mine"];
+    expect((await sync({ dryRun: true })).planned).toMatchObject([
+      { kind: "tags", attach: ["mine"] },
+    ]);
+    expect(inKarakeep("a")).toEqual([]);
+  });
+
+  test("one-way: the reader's tag edits never reach Karakeep", async () => {
+    state.setSetting("tags", "one-way", 1);
+    k.add("a");
+    k.tag("a", "keep");
+    await sync();
+    bookOf("a").tags = ["mine"];
+    await sync();
+    expect(inKarakeep("a")).toEqual(["keep"]);
+    expect(tagsOf("a")).toEqual(["mine", "keep"]);
   });
 });
 

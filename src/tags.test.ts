@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { listTag, mergeTags, mirroredTags, sameTags } from "./tags";
+import { listTag, mergeTags, mirroredTags, reconcileTags, sameTags, type TagSides } from "./tags";
 
 const ALL = { human: true, ai: true, lists: true };
 
@@ -64,5 +64,86 @@ describe("sameTags", () => {
   test("compares trimmed sets, not order", () => {
     expect(sameTags(["a", "b "], ["b", "a"])).toBe(true);
     expect(sameTags(["a"], ["a", "b"])).toBe(false);
+  });
+});
+
+describe("reconcileTags", () => {
+  const sides = (over: Partial<TagSides>): TagSides => ({
+    current: ["a", "b"],
+    previous: ["a", "b"],
+    mirrored: ["a", "b"],
+    attached: over.mirrored ?? ["a", "b"],
+    ...over,
+  });
+  const two = (over: Partial<TagSides>, human = true) =>
+    reconcileTags(sides(over), { mode: "two-way", human });
+
+  test("one-way: Karakeep decides, and nothing goes back to it", () => {
+    expect(
+      reconcileTags(sides({ current: ["a", "mine"] }), { mode: "one-way", human: true }),
+    ).toEqual({ tags: ["a", "mine", "b"], mirrored: ["a", "b"], attach: [], detach: [] });
+  });
+
+  test("two-way: each side's changes reach the other in one go", () => {
+    // Reader: removed b, added mine. Karakeep: removed a, added c.
+    expect(two({ current: ["a", "mine"], mirrored: ["b", "c"] })).toEqual({
+      tags: ["mine", "c"],
+      mirrored: ["c", "mine"],
+      attach: ["mine"],
+      detach: ["b"],
+    });
+  });
+
+  test("a leading # is dropped as Karakeep would, so the tag is not seen as removed next time", () => {
+    const first = two({ current: ["a", "b", " #new"] });
+    expect(first).toMatchObject({ tags: ["a", "b", "new"], attach: ["new"] });
+    expect(
+      two({ current: first.tags, previous: first.mirrored, mirrored: first.mirrored }),
+    ).toMatchObject({ tags: first.tags, attach: [], detach: [] });
+  });
+
+  test("missing tags are not a removal, an emptied list is", () => {
+    expect(two({ current: null })).toMatchObject({ tags: ["a", "b"], detach: [] });
+    expect(two({ current: [] })).toMatchObject({ tags: [], mirrored: [], detach: ["a", "b"] });
+  });
+
+  test("with no record of what the bridge wrote, nothing is sent to Karakeep", () => {
+    expect(two({ current: ["mine"], previous: null })).toEqual({
+      tags: ["mine", "a", "b"],
+      mirrored: ["a", "b"],
+      attach: [],
+      detach: [],
+    });
+  });
+
+  test("list tags stay one-way: a removed one returns, a typed one is never a Karakeep tag", () => {
+    const t = ["list:Tech"];
+    expect(two({ current: ["list:Mine"], previous: t, mirrored: t, attached: [] })).toEqual({
+      tags: ["list:Mine", "list:Tech"],
+      mirrored: t,
+      attach: [],
+      detach: [],
+    });
+  });
+
+  test("a tag of a kind that is not mirrored is neither attached again nor detached", () => {
+    // tags_ai off: `ai` is on the bookmark, but the bridge does not mirror it.
+    expect(two({ current: ["a", "b", "ai"], attached: ["a", "b", "ai"] })).toMatchObject({
+      tags: ["a", "b", "ai"],
+      attach: [],
+      detach: [],
+    });
+    // Just switched off: it leaves the book and stays in Karakeep.
+    expect(two({ mirrored: ["a"], attached: ["a", "b"] })).toMatchObject({
+      tags: ["a"],
+      detach: [],
+    });
+  });
+
+  test("tags_human off: the reader's tags stay in Readest", () => {
+    expect(two({ current: ["a", "b", "mine"] }, false)).toMatchObject({
+      tags: ["a", "b", "mine"],
+      attach: [],
+    });
   });
 });

@@ -13,7 +13,8 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
   the book, and moving a book between folders in Readest moves the link between lists;
   its highlights and reading progress stay.
 - Each book carries the link's Karakeep tags, and a `list:<path>` tag for every list it
-  is in (a book sits in one folder, but a link can be in several lists).
+  is in (a book sits in one folder, but a link can be in several lists). Optionally, tags
+  you add or remove in Readest change on the link too.
 - Each book's cover is the article's preview image. An article without one gets a cover
   with its title and site name, coloured by site. Books added before covers existed get
   theirs on later passes, without being re-uploaded.
@@ -82,7 +83,7 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
 | `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
 | `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
-| `tags` | `one-way` | `off`: no tags are written, and books keep the ones they have. `one-way`: Karakeep's tags are copied onto the book |
+| `tags` | `one-way` | `off`: no tags are written, and books keep the ones they have. `one-way`: Karakeep's tags are copied onto the book. `two-way`: tags you add or remove in Readest also change on the link |
 | `tags_human` | on | tags a person attached in Karakeep are not copied (and the ones the bridge copied are removed) |
 | `tags_ai` | on | tags Karakeep's AI attached are not copied (and the ones the bridge copied are removed) |
 | `tags_lists` | on | no `list:<path>` tags (and the ones the bridge wrote are removed). With `folders` off as well, the lists are not read at all |
@@ -127,12 +128,24 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 - Tags you add in Readest are yours: the bridge remembers which tags it wrote and only
   ever adds or removes those. In `one-way` a tag the bridge wrote and you removed comes
   back on the next sync; change it in Karakeep instead.
+- In `two-way`, a tag you add to a book is attached to its link, and a mirrored tag you
+  remove is detached from it. The tag itself is never deleted from Karakeep, and other
+  links keep it. Turning `two-way` on also sends the tags you added in Readest before.
+  Removing the tag your `sync_query` matches on (`article`, say) takes the book off the
+  shelf, as it would in Karakeep.
+- `list:` tags always come from Karakeep, even in `two-way`: one you remove returns, and
+  one you type stays in Readest. Move the book between folders to change its list. With
+  `tags_human` off, tags you add stay in Readest.
+- Readest keeps a book's title, details and tags as one unit, and the newest edit wins. In
+  `two-way`, a device that edits a book's details before it has synced the latest tags
+  can therefore look like it removed them. That is why `one-way` is the default.
 - A tag change never touches the book's file, fingerprint, highlights or progress; it
   syncs on Readest's metadata clock (`metadataUpdatedAt`), so the apps pick it up.
 - If the lists cannot be read, that sync changes no tags, so list tags are never dropped
   by a failed read. Two-way folder moves update the list tags in the same sync.
 - After `rebuild` the bridge no longer knows which tags it wrote, so the next sync only
-  adds; a tag removed in Karakeep meanwhile stays on the book.
+  adds; a tag removed in Karakeep meanwhile stays on the book (and in `two-way` goes back
+  onto the link).
 
 ### Sync filter
 

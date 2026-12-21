@@ -104,6 +104,25 @@ describe("karakeep client", () => {
     expect(k(400).addToList("l", "b")).rejects.toThrow();
   });
 
+  test("tags attach by name and detach by id, on the bookmark only", async () => {
+    const { fetch, calls } = fakeFetch(() => json({}));
+    const k = httpKarakeep("https://k.example.com", "key", fetch);
+    await k.attachTags("b", ["new one"]);
+    await k.detachTags("b", ["t1"]);
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      [
+        "POST",
+        "https://k.example.com/api/v1/bookmarks/b/tags",
+        JSON.stringify({ tags: [{ tagName: "new one" }] }),
+      ],
+      [
+        "DELETE",
+        "https://k.example.com/api/v1/bookmarks/b/tags",
+        JSON.stringify({ tags: [{ tagId: "t1" }] }),
+      ],
+    ]);
+  });
+
   test("a missing bookmark is null, not an error", async () => {
     const { fetch } = fakeFetch(() => json({ code: "NOT_FOUND" }, 404));
     expect(await httpKarakeep("https://k.example.com", "key", fetch).getBookmark("x")).toBeNull();

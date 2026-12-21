@@ -6,7 +6,8 @@
  * no restart.
  */
 
-import type { FolderMode, TagMode } from "./planner";
+import type { FolderMode } from "./planner";
+import type { TagMode } from "./tags";
 
 export interface Settings {
   /** Unarchived Karakeep articles become books, and leave when archived there. */
@@ -21,7 +22,7 @@ export interface Settings {
   webhook: boolean;
   /** Karakeep lists as Readest folders: off, Karakeep to Readest only, or both ways. */
   folders: FolderMode;
-  /** Karakeep tags as Readest book tags: off, or Karakeep to Readest. */
+  /** Karakeep tags as Readest book tags: off, Karakeep to Readest only, or both ways. */
   tags: TagMode;
   /** Tags a person attached in Karakeep are mirrored. */
   tagsHuman: boolean;
@@ -62,7 +63,7 @@ function folderMode(raw: string): FolderMode {
   throw new Error(`expected ${FOLDER_MODES.join(", ")}, got '${raw}'`);
 }
 
-const TAG_MODES: readonly TagMode[] = ["off", "one-way"];
+const TAG_MODES: readonly TagMode[] = ["off", "one-way", "two-way"];
 
 function tagMode(raw: string): TagMode {
   const v = raw.trim().toLowerCase();
@@ -137,7 +138,7 @@ export const SPECS = {
     field: "tags",
     default: "one-way" as TagMode,
     parse: tagMode,
-    help: "Karakeep tags as Readest book tags: off or one-way",
+    help: "Karakeep tags as Readest book tags: off, one-way or two-way",
   }),
   tags_human: spec({
     field: "tagsHuman",

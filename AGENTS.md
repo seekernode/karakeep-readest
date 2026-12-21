@@ -7,8 +7,9 @@ highlights become Karakeep highlights, and finishing a book archives it.
 ## Rules
 
 - **Never delete anything in Karakeep.** The bridge only archives (reversible) and
-  creates highlights. Removing a highlight the bridge itself created is the one
-  exception.
+  creates highlights. The only removals: a highlight the bridge itself created, a
+  bookmark's place in the list it was filed from, and a mirrored tag the reader took off
+  the book (detached from that bookmark, never deleted).
 - **Reconcile, never replay events.** `sync` reads the current state of both sides and
   fixes the differences; running it twice changes nothing the second time. Webhooks only
   make a run happen sooner.

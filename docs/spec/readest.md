@@ -78,6 +78,9 @@ Book record the bridge pushes:
   apps merge on its own `metadataUpdatedAt` clock rather than the row's `updatedAt`
   (`types/book.ts:185`, `app/library/hooks/useBooksSync.ts:276-286`). The library
   compares tags trimmed (`app/library/utils/libraryUtils.ts:271`).
+- Removing a book's last tag in the app writes `tags: []` (`applyBookTagEdits`,
+  `app/library/utils/libraryUtils.ts:303`); a record that never had the field is stored as
+  `null`. The bridge reads only the first as the reader removing tags.
 
 Checked: after the web app opened the book, moved through it and pushed progress, the
 row's `metadata.karakeepId` was intact. `refreshBookMetadata` (`services/bookService.ts:1339`)

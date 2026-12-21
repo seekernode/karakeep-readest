@@ -21,6 +21,8 @@ relative to that repo. REST base is `<KARAKEEP_URL>/api/v1`, auth is
 | `POST /lists` `{"name", "icon", "type": "manual", "parentId"}` | two-way folders: make the list for a new Readest folder. `icon` is required (`packages/shared/types/lists.ts:25`) |
 | `PUT /lists/{id}/bookmarks/{bookmarkId}` | add to a list; already in it is a no-op `204` (`packages/trpc/models/lists.ts:1268`) |
 | `DELETE /lists/{id}/bookmarks/{bookmarkId}` | take out of a list; not in it answers `400` (`packages/trpc/models/lists.ts:1292`), which the bridge treats as done |
+| `POST /bookmarks/{id}/tags` `{"tags": [{"tagName"}]}` | two-way tags: attach by name. Karakeep trims the name, strips leading `#`s, makes the tag when there is none of exactly that name (case counts), and records it as `human`; already attached is a no-op (`packages/trpc/routers/bookmarks.ts:1301`, `packages/shared/utils/tag.ts:6`) |
+| `DELETE /bookmarks/{id}/tags` `{"tags": [{"tagId"}]}` | two-way tags: detach from this bookmark; the tag stays. The bridge never calls `DELETE /tags/{id}` |
 | `GET /assets/{id}` | binary asset; fallback when article HTML is not inline. May answer 307 to a presigned URL, which is fetched **without** the API key |
 
 Endpoint list: `packages/open-api/karakeep-openapi-spec.json` (`/bookmarks` :1017,

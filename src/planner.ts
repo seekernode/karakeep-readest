@@ -6,7 +6,7 @@
  */
 
 import { inTree } from "./folders";
-import { mergeTags, sameTags } from "./tags";
+import { reconcileTags, sameTags, type TagMode } from "./tags";
 
 export type ReadingStatus = "unread" | "reading" | "finished" | "abandoned";
 
@@ -22,6 +22,8 @@ export interface KBookmark {
   folder?: string;
   /** The tags the bridge wants on the book (see tags.ts); absent when not known this pass. */
   tags?: string[];
+  /** Every tag on the bookmark, whatever its kind; two-way tags need it. */
+  attachedTags?: string[];
 }
 
 export interface RBook {
@@ -90,7 +92,6 @@ export interface PlanInput {
 }
 
 export type FolderMode = "off" | "one-way" | "two-way";
-export type TagMode = "off" | "one-way";
 
 /** The settings the planner reads; each one gates its own actions only. */
 export interface Modules {
@@ -100,6 +101,7 @@ export interface Modules {
   covers: boolean;
   folders: FolderMode;
   tags: TagMode;
+  tagsHuman: boolean;
 }
 
 const ALL_ON: Modules = {
@@ -109,6 +111,7 @@ const ALL_ON: Modules = {
   covers: true,
   folders: "two-way",
   tags: "one-way",
+  tagsHuman: true,
 };
 
 export type Action =
@@ -148,7 +151,8 @@ export type Action =
   | { kind: "list-move"; bookmarkId: string; bookHash: string; groupName: string }
   /**
    * The book's tags become `tags`, and the bridge records `mirrored` as the
-   * set it wrote. `push: false` when the book already has them.
+   * set it wrote. `push: false` when the book already has them. Two-way,
+   * `attach` and `detach` are the reader's own changes, for the bookmark.
    */
   | {
       kind: "tags";
@@ -157,6 +161,8 @@ export type Action =
       tags: string[];
       mirrored: string[];
       push: boolean;
+      attach?: string[];
+      detach?: string[];
     };
 
 const byKey = <T>(items: T[], key: (t: T) => string) => new Map(items.map((t) => [key(t), t]));
@@ -261,6 +267,7 @@ export function plan(s: PlanInput): Action[] {
         bookActions.push({ kind: "archive", bookmarkId: id, reason: "finished" }, tombstone(true));
       continue;
     }
+    const tagAction = m.tags === "off" ? null : tagBook(b, book, l, m.tags, m.tagsHuman);
     const recrawled = b.contentKey !== null && b.contentKey !== l.contentKey;
     const outdated =
       b.contentKey !== null &&
@@ -269,6 +276,8 @@ export function plan(s: PlanInput): Action[] {
       book.readingStatus !== "reading";
     const marked = annotated.has(l.bookHash) || bookmarksWithHighlights.has(id);
     if (m.articles && (recrawled || outdated) && !marked) {
+      // The new book gets Karakeep's tags, so the reader's edits must reach it first.
+      if (tagAction?.attach || tagAction?.detach) bookActions.push(tagAction);
       bookActions.push({ kind: "replace", bookmarkId: id, oldHash: l.bookHash });
       continue;
     }
@@ -281,21 +290,7 @@ export function plan(s: PlanInput): Action[] {
       });
       if (f) folderActions.push({ bookmarkId: id, bookHash: l.bookHash, ...f });
     }
-    if (m.tags !== "off" && b.tags !== undefined) {
-      const current = book.tags ?? [];
-      const tags = mergeTags(current, l.tags ?? [], b.tags);
-      const push = !sameTags(tags, current);
-      const recorded = l.tags != null && l.tags.join("\n") === b.tags.join("\n");
-      if (push || !recorded)
-        tagActions.push({
-          kind: "tags",
-          bookmarkId: id,
-          bookHash: l.bookHash,
-          tags,
-          mirrored: b.tags,
-          push,
-        });
-    }
+    if (tagAction) tagActions.push(tagAction);
   }
 
   return [...highlightActions, ...bookActions, ...coverActions, ...folderActions, ...tagActions];
@@ -325,4 +320,37 @@ function fileBook(
   if (current === filed || o.mode === "one-way") return push;
   if (want !== filed) return { ...push, conflict: current as string };
   return { kind: "list-move", groupName: current as string };
+}
+
+/** The tag action a live book needs, or null when both sides already agree. */
+function tagBook(
+  b: KBookmark,
+  book: RBook,
+  l: BookLink,
+  mode: Exclude<TagMode, "off">,
+  human: boolean,
+): Extract<Action, { kind: "tags" }> | null {
+  if (b.tags === undefined) return null;
+  const t = reconcileTags(
+    {
+      current: book.tags ?? null,
+      previous: l.tags ?? null,
+      mirrored: b.tags,
+      attached: b.attachedTags ?? b.tags,
+    },
+    { mode, human },
+  );
+  const push = !sameTags(t.tags, book.tags ?? []);
+  const recorded = l.tags != null && l.tags.join("\n") === t.mirrored.join("\n");
+  if (!push && recorded && !t.attach.length && !t.detach.length) return null;
+  return {
+    kind: "tags",
+    bookmarkId: b.id,
+    bookHash: l.bookHash,
+    tags: t.tags,
+    mirrored: t.mirrored,
+    push,
+    ...(t.attach.length ? { attach: t.attach } : {}),
+    ...(t.detach.length ? { detach: t.detach } : {}),
+  };
 }

@@ -529,6 +529,40 @@ describe("folders and tags", () => {
     await invariants();
   });
 
+  test("two-way tags: the reader's tag edits reach the bookmark, and no tag is deleted", async () => {
+    const retagInReadest = async (tags: string[]) => {
+      const book = (await bookFor(id)) as ReadestBook;
+      const t = Date.now();
+      await readestPush({ books: [{ ...book, tags, metadataUpdatedAt: t, updatedAt: t }] });
+    };
+    const tagsInKarakeep = async () =>
+      ((await (await kk("GET", `/bookmarks/${id}`)).json()) as { tags: { name: string }[] }).tags
+        .map((t) => t.name)
+        .sort();
+
+    bridgeCli("settings", "set", "tags", "two-way");
+    await retagInReadest(["list:Engineering/Rust", "mine", "#from-reader"]);
+    sync();
+    expect(await tagsInKarakeep()).toEqual(["from-reader", "mine"]);
+    expect([...((await bookFor(id))?.tags ?? [])].sort()).toEqual([
+      "from-reader",
+      "list:Engineering/Rust",
+      "mine",
+    ]);
+    expect(sync()).toContain("nothing to do");
+    await invariants();
+
+    // "Remove All Tags" in the app: list tags stand for lists, so they return.
+    await retagInReadest([]);
+    sync();
+    expect(await tagsInKarakeep()).toEqual([]);
+    expect((await bookFor(id))?.tags).toEqual(["list:Engineering/Rust"]);
+    const all = ((await (await kk("GET", "/tags")).json()) as { tags: { name: string }[] }).tags;
+    expect(all.map((t) => t.name)).toEqual(expect.arrayContaining(["e2etag", "from-reader"]));
+    await invariants();
+    bridgeCli("settings", "unset", "tags");
+  });
+
   test("leaving the sync filter removes the book; matching again brings it back whole", async () => {
     bridgeCli("settings", "set", "sync_query", "#e2ekeep");
     // Every book on the shelf would go: held until confirmed.

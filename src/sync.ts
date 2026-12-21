@@ -19,7 +19,7 @@ import type { Readest, ReadestBook } from "./readest";
 import { errorMessage } from "./redact";
 import { DEFAULT_SETTINGS, type Settings } from "./settings";
 import type { State } from "./state";
-import { mergeTags, mirroredTags, sameTags } from "./tags";
+import { mergeTags, mirroredTags, reconcileTags, sameTags } from "./tags";
 
 export interface SyncDeps {
   karakeep: Karakeep;
@@ -105,7 +105,11 @@ export function describe(a: Action): string {
     case "list-move":
       return `move ${a.bookmarkId} in Karakeep to the list of ${a.groupName}`;
     case "tags":
-      return `${a.push ? "tag" : "record tags of"} ${a.bookmarkId}: ${a.tags.join(", ") || "(none)"}`;
+      return [
+        `${a.push ? "tag" : "record tags of"} ${a.bookmarkId}: ${a.tags.join(", ") || "(none)"}`,
+        ...(a.attach ? [`attach in Karakeep: ${a.attach.join(", ")}`] : []),
+        ...(a.detach ? [`detach in Karakeep: ${a.detach.join(", ")}`] : []),
+      ].join("; ");
     default:
       return `${a.kind} ${a.bookmarkId}`;
   }
@@ -173,7 +177,10 @@ export async function runSync(
     const f = filing?.folder.get(kb.id);
     if (f !== undefined) kb.folder = f;
     const t = tags?.get(kb.id);
-    if (t !== undefined) kb.tags = t;
+    if (t !== undefined) {
+      kb.tags = t;
+      kb.attachedTags = attachedTags(cache.get(kb.id));
+    }
   }
 
   const planned = plan({
@@ -372,6 +379,9 @@ function desiredTags(
   return out;
 }
 
+const attachedTags = (b: KarakeepBookmark | null | undefined) =>
+  (b?.tags ?? []).map((t) => t.name.trim());
+
 function tagsFor(
   root: string,
   settings: Settings,
@@ -461,9 +471,7 @@ async function apply(ctx: Ctx, a: Action): Promise<void> {
       return;
     case "tags":
       if (ctx.retagged.has(a.bookmarkId)) return;
-      // Tags sync on the metadata clock; the hash, file, notes and progress stay.
-      if (a.push) await pushBook(ctx, a.bookHash, { tags: a.tags, metadataUpdatedAt: now() });
-      state.setTags(a.bookmarkId, a.mirrored, now());
+      await writeTags(ctx, a);
       return;
   }
 }
@@ -519,20 +527,54 @@ async function moveInKarakeep(
   await retag(ctx, bookmarkId, bookHash);
 }
 
-/** Re-mirrors a bookmark's tags after its lists changed, so its list tags follow in the same pass. */
+/** Re-plans a bookmark's tags after its lists changed, so its list tags follow in the same pass. */
 async function retag(ctx: Ctx, bookmarkId: string, bookHash: string): Promise<void> {
-  const { state, now, groupName: root } = ctx.deps;
+  const { state, groupName: root } = ctx.deps;
   const b = ctx.cache.get(bookmarkId);
   const book = ctx.booksByHash.get(bookHash);
-  if (!ctx.tags || !b || !book) return;
-  const mirrored = tagsFor(root, ctx.settings, ctx.lists, b);
-  const prev = state.links().find((l) => l.bookmarkId === bookmarkId)?.tags ?? [];
-  const next = mergeTags(book.tags ?? [], prev, mirrored);
-  if (!sameTags(next, book.tags ?? []))
-    await pushBook(ctx, bookHash, { tags: next, metadataUpdatedAt: now() });
-  state.setTags(bookmarkId, mirrored, now());
-  ctx.tags.set(bookmarkId, mirrored);
+  const mode = ctx.settings.tags;
+  if (!ctx.tags || !b || !book || mode === "off") return;
+  const t = reconcileTags(
+    {
+      current: book.tags ?? null,
+      previous: state.links().find((l) => l.bookmarkId === bookmarkId)?.tags ?? null,
+      mirrored: tagsFor(root, ctx.settings, ctx.lists, b),
+      attached: attachedTags(b),
+    },
+    { mode, human: ctx.settings.tagsHuman },
+  );
+  await writeTags(ctx, { bookmarkId, bookHash, ...t, push: !sameTags(t.tags, book.tags ?? []) });
   ctx.retagged.add(bookmarkId);
+}
+
+/**
+ * Karakeep first, the bridge's record last: a failure part way leaves the
+ * record as it was, and the next pass works out what is still missing.
+ */
+async function writeTags(
+  ctx: Ctx,
+  t: {
+    bookmarkId: string;
+    bookHash: string;
+    tags: string[];
+    mirrored: string[];
+    push: boolean;
+    attach?: string[];
+    detach?: string[];
+  },
+): Promise<void> {
+  const { karakeep, state, now } = ctx.deps;
+  if (t.attach?.length) await karakeep.attachTags(t.bookmarkId, t.attach);
+  if (t.detach?.length) {
+    const ids = (ctx.cache.get(t.bookmarkId)?.tags ?? [])
+      .filter((k) => t.detach?.includes(k.name.trim()))
+      .map((k) => k.id);
+    if (ids.length) await karakeep.detachTags(t.bookmarkId, ids);
+  }
+  // Tags sync on the metadata clock; the hash, file, notes and progress stay.
+  if (t.push) await pushBook(ctx, t.bookHash, { tags: t.tags, metadataUpdatedAt: now() });
+  state.setTags(t.bookmarkId, t.mirrored, now());
+  ctx.tags?.set(t.bookmarkId, t.mirrored);
 }
 
 /**

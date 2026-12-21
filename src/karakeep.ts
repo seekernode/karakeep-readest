@@ -34,6 +34,10 @@ export interface Karakeep {
   /** An asset's bytes; fails past `maxBytes` or when the download is slow. */
   getAssetBytes(assetId: string, maxBytes: number): Promise<Uint8Array>;
   setArchived(id: string, archived: boolean): Promise<void>;
+  /** Attaches tags by name, as a person would; a tag that does not exist is made. */
+  attachTags(bookmarkId: string, names: string[]): Promise<void>;
+  /** Takes tags off one bookmark; the tags themselves stay. */
+  detachTags(bookmarkId: string, tagIds: string[]): Promise<void>;
   listHighlights(bookmarkId: string): Promise<Highlight[]>;
   createHighlight(h: NewHighlight): Promise<{ id: string }>;
   /** Removes a highlight; one already gone counts as removed. */
@@ -66,6 +70,8 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
 
   const listMember = (listId: string, bookmarkId: string) =>
     `${api}/lists/${encodeURIComponent(listId)}/bookmarks/${encodeURIComponent(bookmarkId)}`;
+
+  const tagsOf = (bookmarkId: string) => `${api}/bookmarks/${encodeURIComponent(bookmarkId)}/tags`;
 
   async function asset(assetId: string, timeoutMs?: number): Promise<Response> {
     // A 307 points at a presigned URL that must be fetched without Karakeep credentials.
@@ -154,6 +160,20 @@ export function httpKarakeep(baseUrl: string, apiKey: string, fetchFn: Fetch = f
       await request(fetchFn, "PATCH", `${api}/bookmarks/${encodeURIComponent(id)}`, {
         headers: json,
         body: JSON.stringify({ archived }),
+      });
+    },
+
+    async attachTags(bookmarkId, names) {
+      await request(fetchFn, "POST", tagsOf(bookmarkId), {
+        headers: json,
+        body: JSON.stringify({ tags: names.map((tagName) => ({ tagName })) }),
+      });
+    },
+
+    async detachTags(bookmarkId, tagIds) {
+      await request(fetchFn, "DELETE", tagsOf(bookmarkId), {
+        headers: json,
+        body: JSON.stringify({ tags: tagIds.map((tagId) => ({ tagId })) }),
       });
     },
 
