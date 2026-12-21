@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
+import { bookTitle } from "./article";
 import { type Config, loadConfig } from "./config";
 import { httpImageFetcher } from "./images";
 import { httpKarakeep } from "./karakeep";
+import { PassLock } from "./lock";
+import { panelHandler } from "./panel";
 import { httpReadest } from "./readest";
 import { rebuild } from "./rebuild";
 import { errorMessage } from "./redact";
@@ -23,7 +26,7 @@ import { FILTER_HOLD_KEY, type FilterHold, runSync, type SyncDeps, type SyncRepo
 const USAGE = `karakeep-readest <command> [--dry-run]
 
   sync [--confirm-filter]  run one reconcile pass; --confirm-filter applies a held filter change
-  serve                    listen for Karakeep webhooks and trigger syncs
+  serve                    listen for Karakeep webhooks, and serve the control panel if PANEL_PORT is set
   status                   linked items, failures, last run
   resync <bookmarkId|--all>  forget recorded failures so the next sync retries them
   rebuild                  recreate the state DB from both servers
@@ -38,6 +41,9 @@ Configuration comes from the environment; see .env.example.
 
 // A pass that holds the lock longer than this is assumed dead.
 const LOCK_STALE_MS = 30 * 60 * 1000;
+
+// How long a panel preview waits for a scheduled pass to finish.
+const PREVIEW_WAIT_MS = 60_000;
 
 const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
 
@@ -75,25 +81,40 @@ function summarize(r: SyncReport): string {
   return `${planned}; done=${r.done} failed=${r.failed.length} deferred=${r.deferred} held=${r.held}${filter}`;
 }
 
+const passLock = (state: State) =>
+  new PassLock(state, {
+    pid: process.pid,
+    staleMs: LOCK_STALE_MS,
+    alive: processAlive,
+    now: Date.now,
+  });
+
 /** One sync under the run lock; false when another pass holds it. */
-async function lockedSync(d: SyncDeps, dryRun: boolean, confirmFilter = false): Promise<boolean> {
+async function lockedSync(
+  d: SyncDeps,
+  lock: PassLock,
+  opts: { dryRun?: boolean; confirmFilter?: boolean | string } = {},
+): Promise<boolean> {
+  const ran = await lock.run(() => recordedSync(d, opts));
+  if (!ran) log("another sync is running; skipped");
+  return ran !== null;
+}
+
+async function recordedSync(
+  d: SyncDeps,
+  opts: { dryRun?: boolean; confirmFilter?: boolean | string },
+): Promise<void> {
   const { state } = d;
-  if (!state.tryLock(process.pid, Date.now(), LOCK_STALE_MS, processAlive)) {
-    log("another sync is running; skipped");
-    return false;
-  }
+  const dryRun = opts.dryRun ?? false;
   const run = state.startRun(Date.now(), dryRun);
   try {
-    const report = await runSync(d, { dryRun, confirmFilter });
+    const report = await runSync(d, opts);
     const summary = summarize(report);
     state.finishRun(run, Date.now(), report.done, report.failed.length, summary);
     log(`${dryRun ? "dry run: " : ""}${summary}`);
-    return true;
   } catch (e) {
     state.finishRun(run, Date.now(), 0, 1, `pass failed: ${errorMessage(e)}`);
     throw e;
-  } finally {
-    state.unlock(process.pid);
   }
 }
 
@@ -201,8 +222,18 @@ async function doctor(): Promise<boolean> {
 function serve(cfg: Config): void {
   if (!cfg.webhookSecret) throw new Error("WEBHOOK_SECRET must be set to serve webhooks");
   const d = deps(cfg, new State(cfg.stateDb));
+  const lock = passLock(d.state);
+  // The filter whose held removals the reader confirmed, for the next pass only.
+  let confirmed: string | null = null;
   const trigger = new SyncTrigger(
-    () => lockedSync(d, false),
+    async () => {
+      const confirmFilter = confirmed ?? undefined;
+      confirmed = null;
+      const ran = await lockedSync(d, lock, { confirmFilter });
+      // Never started: the retry still owes the reader their confirmation.
+      if (!ran) confirmed ??= confirmFilter ?? null;
+      return ran;
+    },
     3_000,
     30_000,
     (e) => log(`sync failed: ${errorMessage(e)}`),
@@ -218,6 +249,37 @@ function serve(cfg: Config): void {
     fetch: handle,
   });
   log(`listening on ${server.hostname}:${server.port}`);
+  if (cfg.panelPort === null) return;
+
+  const panel = Bun.serve({
+    hostname: cfg.panelHost,
+    port: cfg.panelPort,
+    // A preview reads both servers whole, which outlasts Bun's 10 s default.
+    idleTimeout: 255,
+    maxRequestBodySize: 64 * 1024,
+    fetch: panelHandler({
+      state: d.state,
+      env: process.env,
+      now: Date.now,
+      karakeepUrl: cfg.karakeepUrl,
+      hostnames: cfg.panelHostnames,
+      syncing: () => trigger.busy || lock.heldElsewhere(),
+      sync: (confirmQuery) => {
+        if (confirmQuery !== null) confirmed = confirmQuery;
+        trigger.fire(0);
+      },
+      preview: async (settings) => {
+        const quiet = { ...d, settings: () => settings, log: () => {} };
+        const ran = await lock.run(() => runSync(quiet, { dryRun: true }), PREVIEW_WAIT_MS);
+        return ran?.value ?? null;
+      },
+      bookmarkTitle: async (id) => {
+        const b = await d.karakeep.getBookmark(id);
+        return b && bookTitle(b);
+      },
+    }),
+  });
+  log(`panel on ${panel.hostname}:${panel.port}`);
 }
 
 function settingsCommand(args: string[]): number {
@@ -295,7 +357,7 @@ async function main(argv: string[]): Promise<number> {
       const cfg = loadConfig();
       const state = new State(cfg.stateDb);
       try {
-        await lockedSync(deps(cfg, state), dryRun, confirmFilter);
+        await lockedSync(deps(cfg, state), passLock(state), { dryRun, confirmFilter });
       } finally {
         state.close();
       }

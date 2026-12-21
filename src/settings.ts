@@ -182,6 +182,13 @@ export const SETTING_NAMES = Object.keys(SPECS) as SettingName[];
 
 export const envKey = (name: SettingName) => `KR_${name.toUpperCase()}`;
 
+/** The values a setting can take; null when it is free text. */
+export function settingOptions(name: SettingName): readonly string[] | null {
+  if (name === "folders") return FOLDER_MODES;
+  if (name === "tags") return TAG_MODES;
+  return typeof SPECS[name].default === "boolean" ? ["on", "off"] : null;
+}
+
 export function isSettingName(name: string): name is SettingName {
   return Object.hasOwn(SPECS, name);
 }

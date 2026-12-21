@@ -1227,6 +1227,37 @@ describe("sync: filter", () => {
     expect(state.getMeta(FILTER_HOLD_KEY)).toBeNull();
   });
 
+  test("a confirmation for one filter does not release another filter's removals", async () => {
+    for (const id of ["a", "b"]) {
+      k.add(id);
+      k.tag(id, "article");
+    }
+    await sync();
+    for (const id of ["a", "b"]) k.untag(id, "article");
+    const query = deps.settings?.().syncQuery as string;
+
+    const other = await runSync(deps, { confirmFilter: "#something-else" });
+    expect(other.filterHeld).toMatchObject({ removals: 2 });
+    expect(r.books.get(hashOf("a"))?.deletedAt).toBeNull();
+
+    const same = await runSync(deps, { confirmFilter: query });
+    expect(same.filterHeld).toBeNull();
+    expect(r.books.get(hashOf("a"))?.deletedAt).toBeGreaterThan(0);
+  });
+
+  test("the report counts what the filter matches, and says so when it could not", async () => {
+    k.add("a");
+    k.add("b");
+    k.add("empty", "");
+    k.tag("a", "article");
+    k.tag("empty", "article");
+    const report = await sync({ dryRun: true });
+    expect(report.filter).toMatchObject({ matched: 2, readable: 1 });
+    expect(report.titles.get("a")).toBe("Article a");
+    k.failSearch = true;
+    expect((await sync({ dryRun: true })).filter).toMatchObject({ matched: null, readable: null });
+  });
+
   test("when the search fails, nothing comes or goes", async () => {
     k.add("a");
     k.tag("a", "article");

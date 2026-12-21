@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Karakeep to Readest</title>
+<link rel="icon" href="data:,">
+<style nonce="__NONCE__">
+:root {
+  --bg: #f6f5f1; --card: #fff; --text: #1d1c1a; --soft: #64615a; --line: #dedbd2;
+  --accent: #1f6f5c; --on-accent: #fff; --warn: #8a4b00; --warn-bg: #fdf1dc; --bad: #a3271c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151614; --card: #1f211e; --text: #ecebe6; --soft: #a5a299; --line: #383a35;
+    --accent: #6cc5ac; --on-accent: #10201b; --warn: #f3c272; --warn-bg: #35290f; --bad: #ff9a8c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 16px 16px 64px; display: grid; gap: 16px; }
+main > * { min-width: 0; }
+h1 { font-size: 20px; margin: 8px 0 0; }
+h2 { font-size: 17px; margin: 0 0 4px; }
+p { margin: 0; }
+.soft { color: var(--soft); font-size: 14px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+.card > * { min-width: 0; }
+.warn { background: var(--warn-bg); border-color: var(--warn); }
+.bad { color: var(--bad); }
+.big { font-size: 34px; font-weight: 650; line-height: 1.1; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { min-height: 44px; padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+input[type=text], textarea, select { width: 100%; min-height: 44px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+textarea { resize: vertical; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+label.field { display: grid; gap: 4px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+li:first-child { border-top: 0; }
+.setting { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; }
+.setting .soft { grid-column: 1; }
+.setting.wide .control { grid-column: 1 / -1; grid-row: auto; }
+.setting.wide .soft { grid-column: 1 / -1; }
+[aria-live]:empty { display: none; }
+.setting .control { grid-column: 2; grid-row: 1 / span 2; }
+.setting.sub { padding-left: 16px; }
+.switch { appearance: none; width: 52px; height: 32px; margin: 6px 0; border-radius: 16px; background: var(--soft); position: relative; cursor: pointer; display: block; }
+.switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .12s; }
+.switch:checked { background: var(--accent); }
+.switch:checked::after { left: 24px; }
+.link { min-height: 0; padding: 4px 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
+a { color: var(--accent); }
+summary { cursor: pointer; padding: 10px 0; }
+#notice { position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 608px; margin: 0 auto; padding: 12px 16px; border-radius: 10px; background: var(--text); color: var(--bg); }
+.card[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Karakeep to Readest</h1>
+
+  <section class="card" aria-labelledby="shelf-h">
+    <h2 id="shelf-h">On your shelf</h2>
+    <p><span class="big" id="books">–</span> <span id="books-word">articles</span></p>
+    <div>
+      <p id="last">Loading…</p>
+      <p class="soft" id="changed"></p>
+    </div>
+    <div class="row">
+      <button type="button" class="primary" id="sync">Sync now</button>
+      <button type="button" id="preview">Preview next sync</button>
+    </div>
+    <div id="preview-out" aria-live="polite"></div>
+  </section>
+
+  <section class="card warn" id="hold" hidden aria-labelledby="hold-h">
+    <h2 id="hold-h">Waiting for your OK</h2>
+    <p id="hold-text"></p>
+    <div class="row"><button type="button" id="hold-apply"></button></div>
+  </section>
+
+  <section class="card" id="failures" hidden aria-labelledby="fail-h">
+    <h2 id="fail-h">Needs attention</h2>
+    <ul id="failure-list"></ul>
+    <div class="row"><button type="button" id="retry-all">Retry all</button></div>
+  </section>
+
+  <section class="card" id="conflicts" hidden aria-labelledby="conf-h">
+    <h2 id="conf-h">Moved on both sides</h2>
+    <p class="soft">You moved these in Readest and in Karakeep between two syncs. Karakeep's folder was kept.</p>
+    <ul id="conflict-list"></ul>
+  </section>
+
+  <form class="card" id="filter" aria-labelledby="filter-h">
+    <div>
+      <h2 id="filter-h">Which articles sync</h2>
+      <p class="soft">Written like a search in Karakeep. Use * for every article you have not archived.</p>
+    </div>
+    <label class="field">Filter
+      <textarea id="sync_query" rows="2" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    </label>
+    <label class="field">Always sync links with this tag
+      <input type="text" id="override_tag" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </label>
+    <label class="field">Never sync links from these sites
+      <textarea id="exclude_domains" rows="2" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    </label>
+    <div class="row">
+      <button type="button" id="filter-preview">Preview filter</button>
+      <button type="submit" class="primary" id="filter-save" disabled>Save filter</button>
+      <button type="button" id="filter-reset">Use defaults</button>
+    </div>
+    <div id="filter-out" aria-live="polite"></div>
+  </form>
+
+  <section class="card" aria-labelledby="features-h">
+    <div>
+      <h2 id="features-h">Features</h2>
+      <p class="soft">Changes save at once and apply from the next sync.</p>
+    </div>
+    <ul id="features"></ul>
+  </section>
+</main>
+<div id="notice" role="status" hidden></div>
+
+<script nonce="__NONCE__">
+"use strict";
+const $ = (id) => document.getElementById(id);
+const FILTER = ["sync_query", "override_tag", "exclude_domains"];
+// [title, what it does, indented under the one above]
+const FEATURES = {
+  articles: ["Sync articles", "Off freezes the shelf: nothing new arrives and nothing leaves."],
+  covers: ["Covers", "Give each book the article's picture as its cover."],
+  folders: ["Folders", "Karakeep lists become Readest folders. Both ways: moving a book in Readest moves it in Karakeep too."],
+  tags: ["Tags", "Karakeep tags appear on the book. Both ways: tags you change in Readest change in Karakeep too. A device that was offline can then undo newer tags."],
+  tags_human: ["Tags you added", "", true],
+  tags_ai: ["Tags the AI added", "", true],
+  tags_lists: ["A tag for each list", "Adds list:Name for every list the link is in.", true],
+  highlights_to_karakeep: ["Send highlights to Karakeep", ""],
+  archive_on_finish: ["Archive when finished", "Finishing or deleting a book in Readest archives its link in Karakeep."],
+  webhook: ["Sync as soon as you save a link", "Off: new links arrive with the next scheduled sync."],
+};
+const MODE = { off: "Off", "one-way": "From Karakeep only", "two-way": "Both ways" };
+
+let status = null;
+let previewed = null; // the filter values the shown preview is for
+let noticeTimer = 0;
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter((k) => k !== null));
+  return e;
+}
+
+function notice(text) {
+  $("notice").textContent = text;
+  $("notice").hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { $("notice").hidden = true; }, 6000);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Panel": "1" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The bridge answered ${res.status}.`);
+  return data;
+}
+
+/** Runs `fn` with the button off, and shows what went wrong. */
+async function busy(button, fn) {
+  button.disabled = true;
+  try {
+    await fn();
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const n = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function ago(at) {
+  const m = Math.round((status.now - at) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${n(m, "minute")} ago`;
+  if (m < 48 * 60) return `${n(Math.round(m / 60), "hour")} ago`;
+  return `${n(Math.round(m / 1440), "day")} ago`;
+}
+
+const setting = (name) => status.settings.find((s) => s.name === name);
+
+function articleLink(item) {
+  if (!item.bookmarkId) return el("span", { textContent: item.title });
+  return el("a", {
+    textContent: item.title,
+    href: `${status.karakeepUrl}/dashboard/preview/${encodeURIComponent(item.bookmarkId)}`,
+    target: "_blank",
+    rel: "noopener",
+  });
+}
+
+/** Leaves a list that reads the same alone, so a poll never takes the focus off a button. */
+function fillList(ul, items) {
+  if (items.map((i) => i.textContent).join() !== [...ul.children].map((i) => i.textContent).join())
+    ul.replaceChildren(...items);
+}
+
+function showStatus() {
+  const { lastRun, lastChange } = status;
+  // A hold on another filter is out of date; the next sync settles it.
+  const hold = status.hold?.query === setting("sync_query").value ? status.hold : null;
+  $("books").textContent = status.books;
+  $("books-word").textContent = status.books === 1 ? "article" : "articles";
+  $("sync").textContent = status.syncing ? "Syncing…" : "Sync now";
+  $("sync").disabled = status.syncing;
+  const broken = lastRun?.finishedAt && lastRun.summary.startsWith("pass failed");
+  $("last").className = broken ? "bad" : "";
+  $("last").textContent = status.syncing ? "Syncing now."
+    : !lastRun ? "Never synced."
+    : broken ? `The last sync stopped, ${ago(lastRun.startedAt)}: ${lastRun.summary.replace("pass failed: ", "")}`
+    : `Synced ${ago(lastRun.startedAt)}. ${status.failures.length ? "" : "No problems."}`;
+  $("changed").textContent = lastChange
+    ? `Last change ${ago(lastChange.startedAt)} (${n(lastChange.actions, "update")}).` : "";
+
+  $("hold").hidden = !hold;
+  if (hold) {
+    $("hold-text").textContent = `The filter "${hold.query}" would take ${hold.removals} of ${hold.onShelf} articles off your shelf, so they were left alone. Remove them, or change the filter below. Nothing changes in Karakeep.`;
+    $("hold-apply").textContent = `Remove ${n(hold.removals, "article")}`;
+  }
+
+  $("failures").hidden = !status.failures.length;
+  fillList($("failure-list"), status.failures.map((f) => {
+    const retry = el("button", { textContent: "Retry" });
+    retry.setAttribute("aria-label", `Retry ${f.title}`);
+    retry.onclick = () => busy(retry, async () => { await api("/api/retry", { key: f.key }); await started(); });
+    return el("li", {},
+      articleLink(f),
+      el("p", { className: "bad", textContent: f.what }),
+      el("p", { className: "soft", textContent: `${f.message} (${ago(f.at)}). ${f.stopped ? "It waits for you to retry." : "It is tried again on every sync."}` }),
+      retry);
+  }));
+
+  $("conflicts").hidden = !status.conflicts.length;
+  fillList($("conflict-list"), status.conflicts.map((c) => el("li", {},
+    articleLink(c),
+    el("p", { className: "soft", textContent: `Kept ${c.karakeep}. You had put it in ${c.readest}, ${ago(c.at)}.` }))));
+}
+
+function showFeatures() {
+  // Rebuilding would drop the focus of someone using the keyboard.
+  const focused = document.activeElement?.id;
+  $("features").replaceChildren(...status.settings.filter((s) => !FILTER.includes(s.name)).map((s) => {
+    const [title, help, sub] = FEATURES[s.name] ?? [s.name, s.help];
+    const id = `s-${s.name}`;
+    const control = s.options.length === 2
+      ? el("input", { type: "checkbox", id, className: "switch", checked: s.value === "on" })
+      : el("select", { id }, ...s.options.map((o) => el("option", { value: o, textContent: MODE[o] ?? o, selected: o === s.value })));
+    if (s.options.length === 2) control.setAttribute("role", "switch");
+    control.onchange = async () => {
+      const value = control.type === "checkbox" ? (control.checked ? "on" : "off") : control.value;
+      control.disabled = true;
+      try {
+        apply(await api("/api/settings", { [s.name]: value }));
+        notice(`${title}: ${(MODE[value] ?? value).toLowerCase()}, from the next sync.`);
+      } catch (e) {
+        notice(e.message);
+        showFeatures();
+      }
+    };
+    return el("li", { className: `setting${sub ? " sub" : ""}${s.options.length > 2 ? " wide" : ""}` },
+      el("label", { htmlFor: id, textContent: title }),
+      help ? el("span", { className: "soft", textContent: help }) : null,
+      el("span", { className: "control" }, control));
+  }));
+  if (focused?.startsWith("s-")) $(focused)?.focus();
+}
+
+const filterValues = () => Object.fromEntries(FILTER.map((k) => [k, $(k).value.trim()]));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const savedFilter = () => Object.fromEntries(FILTER.map((k) => [k, setting(k).value]));
+
+function fillFilter() {
+  for (const k of FILTER) $(k).value = setting(k).value;
+  filterEdited();
+}
+
+/** Save waits for a preview of exactly what is typed. */
+function filterEdited() {
+  const v = filterValues();
+  const fresh = previewed !== null && same(v, previewed);
+  $("filter-save").disabled = !fresh || same(v, savedFilter());
+  if (!fresh) $("filter-out").replaceChildren();
+}
+
+let first = true;
+function apply(next) {
+  // Keep what is being typed; follow a change made elsewhere otherwise.
+  const untouched = first || same(filterValues(), savedFilter());
+  const before = status && JSON.stringify(status.settings);
+  status = next;
+  showStatus();
+  if (JSON.stringify(status.settings) !== before) showFeatures();
+  if (untouched) fillFilter();
+  first = false;
+}
+
+function previewView(p) {
+  if (p.filter.matched === null)
+    return [el("p", { className: "bad", textContent: "Karakeep's search did not answer, so the filter could not be checked. A sync now would add and remove nothing." })];
+  const unreadable = p.filter.matched - p.filter.readable;
+  const out = [
+    el("p", { textContent: `${n(p.filter.matched, "link")} match${p.filter.matched === 1 ? "es" : ""} the filter${unreadable ? `, ${unreadable} with nothing to read` : ""}.` }),
+    el("p", {}, el("strong", { textContent: `Shelf: +${p.adds} / −${p.removes + p.heldRemovals}` }), ` (now ${p.onShelf})`),
+  ];
+  if (p.heldRemovals)
+    out.push(el("p", { className: "bad", textContent: `That takes ${p.heldRemovals} of ${p.onShelf} articles off, more than half, so the sync will ask you first.` }));
+  if (p.deferred) out.push(el("p", { className: "soft", textContent: `${p.deferred} of the uploads wait for later syncs.` }));
+  if (!p.groups.length) out.push(el("p", { textContent: "Nothing to change." }));
+  for (const g of p.groups)
+    out.push(el("details", {},
+      el("summary", { textContent: `${g.label} (${g.items.length})` }),
+      el("ul", {}, ...g.items.map((i) => el("li", {}, i.title,
+        i.detail ? el("p", { className: "soft", textContent: i.detail }) : null)))));
+  return out;
+}
+
+/** Shows what a sync would do under `settings`; null when it could not be worked out. */
+async function runPreview(button, out, settings) {
+  out.replaceChildren(el("p", { className: "soft", textContent: "Checking both libraries, this takes a few seconds…" }));
+  button.disabled = true;
+  try {
+    const p = await api("/api/preview", settings);
+    out.replaceChildren(...previewView(p));
+    return p.filter.matched === null ? null : p;
+  } catch (e) {
+    out.replaceChildren(el("p", { className: "bad", textContent: e.message }));
+    return null;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refresh() {
+  try {
+    apply(await api("/api/status"));
+  } catch (e) {
+    $("last").className = "bad";
+    $("last").textContent = `Cannot reach the bridge: ${e.message}`;
+  }
+}
+
+async function started() {
+  $("preview-out").replaceChildren();
+  await refresh();
+  schedule();
+}
+
+let poll = 0;
+function schedule() {
+  clearTimeout(poll);
+  poll = setTimeout(async () => {
+    if (!document.hidden) await refresh();
+    schedule();
+  }, status?.syncing ? 1500 : 15000);
+}
+
+$("sync").onclick = () => busy($("sync"), async () => { await api("/api/sync", {}); })
+  .then(started);
+$("preview").onclick = () => runPreview($("preview"), $("preview-out"), {});
+$("hold-apply").onclick = () => busy($("hold-apply"), async () => {
+  await api("/api/sync", { confirmQuery: status.hold.query });
+  await started();
+});
+$("retry-all").onclick = () => busy($("retry-all"), async () => { await api("/api/retry", { all: true }); await started(); });
+
+for (const k of FILTER) $(k).oninput = filterEdited;
+$("filter-preview").onclick = async () => {
+  const v = filterValues();
+  previewed = null;
+  $("filter-save").disabled = true;
+  const p = await runPreview($("filter-preview"), $("filter-out"), v);
+  if (same(v, filterValues())) {
+    previewed = p && v;
+    $("filter-save").disabled = !p || same(v, savedFilter());
+  } else filterEdited();
+};
+$("filter").onsubmit = async (event) => {
+  event.preventDefault();
+  if ($("filter-save").disabled) return;
+  // A value equal to the default is not stored, so it keeps following the default.
+  const v = Object.fromEntries(
+    Object.entries(filterValues()).map(([k, value]) => [k, value === setting(k).fallback ? null : value]),
+  );
+  await busy($("filter-save"), async () => {
+    const next = await api("/api/settings", v);
+    previewed = null;
+    first = true;
+    apply(next);
+    notice("Filter saved. The next sync follows it.");
+  });
+  filterEdited();
+};
+$("filter-reset").onclick = () => {
+  for (const k of FILTER) $(k).value = setting(k).fallback;
+  filterEdited();
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().then(schedule); });
+refresh().then(schedule);
+</script>
+</body>
+</html>

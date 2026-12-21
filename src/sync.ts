@@ -44,6 +44,17 @@ export interface SyncReport {
   failed: Array<{ key: string; message: string }>;
   /** Removals the sync filter planned but held back (see `holdsFilter`); null when none were. */
   filterHeld: FilterHold | null;
+  filter: {
+    query: string;
+    /** Unarchived bookmarks inside the filter; null when Karakeep's search failed. */
+    matched: number | null;
+    /** Those of them with an article to read, so the shelf's size once every pass is done. */
+    readable: number | null;
+  };
+  /** Books on the shelf when the pass started. */
+  onShelf: number;
+  /** Titles of every bookmark the pass read, by id. */
+  titles: Map<string, string>;
 }
 
 /** A pass that would have taken more than half the shelf off; kept for `status`. */
@@ -118,7 +129,11 @@ export function describe(a: Action): string {
 /** One reconcile pass: read both sides, plan, apply. Never throws for a single item. */
 export async function runSync(
   deps: SyncDeps,
-  opts: { dryRun?: boolean; confirmFilter?: boolean } = {},
+  opts: {
+    dryRun?: boolean;
+    /** Apply a removal the filter would hold; a string applies it only while that is the query. */
+    confirmFilter?: boolean | string;
+  } = {},
 ): Promise<SyncReport> {
   const { karakeep, readest, state, now, log } = deps;
   const settings = deps.settings?.() ?? DEFAULT_SETTINGS;
@@ -210,12 +225,26 @@ export async function runSync(
     held: 0,
     failed: [],
     filterHeld: null,
+    filter: { query: settings.syncQuery, matched: null, readable: null },
+    onShelf: 0,
+    titles: new Map(),
   };
+  for (const [id, b] of cache) if (b) report.titles.set(id, bookTitle(b));
+  if (rule.matches.kind !== "unknown") {
+    const inside = kbookmarks.filter((b) => b.state === "unarchived");
+    report.filter.matched = inside.length;
+    report.filter.readable = inside.filter((b) => b.contentKey !== null).length;
+  }
   const isFilterRemoval = (a: Action) => a.kind === "tombstone" && a.filtered && a.pushDelete;
   const removals = planned.filter(isFilterRemoval).length;
   const liveHashes = new Set(books.filter((b) => !b.deletedAt).map((b) => b.hash));
   const live = links.filter((l) => !l.tombstoned && liveHashes.has(l.bookHash)).length;
-  if (holdsFilter(removals, live) && !opts.confirmFilter) {
+  report.onShelf = live;
+  const confirmed =
+    typeof opts.confirmFilter === "string"
+      ? opts.confirmFilter === settings.syncQuery
+      : opts.confirmFilter === true;
+  if (holdsFilter(removals, live) && !confirmed) {
     report.filterHeld = { query: settings.syncQuery, removals, onShelf: live, at: now() };
     log(
       `sync filter would remove ${removals} of ${live} books; held until confirmed (sync --confirm-filter)`,

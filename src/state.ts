@@ -341,6 +341,16 @@ export class State {
     this.db.query("DELETE FROM errors WHERE key = ?1").run(key);
   }
 
+  /** Forgets one failed item by its error key; a note's failed placement counts too. */
+  clearFailure(key: string): boolean {
+    let n = this.db.query("DELETE FROM errors WHERE key = ?1").run(key).changes;
+    if (key.startsWith("note:"))
+      n += this.db
+        .query("DELETE FROM note_failures WHERE note_id = ?1")
+        .run(key.slice("note:".length)).changes;
+    return n > 0;
+  }
+
   /** Forgets failures and errors so the next sync retries; one bookmark, or all when null. */
   clearFailures(bookmarkId: string | null): number {
     if (bookmarkId === null) {
@@ -355,7 +365,7 @@ export class State {
       .all(bookmarkId)
       .map((r) => `note:${r.note_id}`);
     let m = 0;
-    for (const k of [`bookmark:${bookmarkId}`, `cover:${bookmarkId}`])
+    for (const k of ["bookmark", "cover", "folder", "tags"].map((p) => `${p}:${bookmarkId}`))
       m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
     for (const k of noteKeys)
       m += this.db.query("DELETE FROM errors WHERE key = ?1").run(k).changes;
@@ -402,7 +412,8 @@ export class State {
     this.db.query("DELETE FROM runs WHERE id <= ?1 - 500").run(id);
   }
 
-  lastRun(): RunRecord | null {
+  /** The latest pass that was not a dry run; with `changed`, the latest that changed something. */
+  lastRun(changed = false): RunRecord | null {
     const r = this.db
       .query<
         {
@@ -414,9 +425,9 @@ export class State {
           errors: number;
           summary: string;
         },
-        []
-      >("SELECT * FROM runs WHERE dry_run = 0 ORDER BY id DESC LIMIT 1")
-      .get();
+        [number]
+      >("SELECT * FROM runs WHERE dry_run = 0 AND actions >= ?1 ORDER BY id DESC LIMIT 1")
+      .get(changed ? 1 : 0);
     if (!r) return null;
     return {
       id: r.id,
@@ -444,6 +455,19 @@ export class State {
       return true;
     });
     return tx.immediate();
+  }
+
+  /** Whether another live process holds the run lock (see `tryLock`). */
+  lockedByOther(
+    pid: number,
+    now: number,
+    staleMs: number,
+    alive: (pid: number) => boolean,
+  ): boolean {
+    const held = this.db
+      .query<{ pid: number; at: number }, []>("SELECT pid, at FROM lock WHERE id = 1")
+      .get();
+    return !!held && held.pid !== pid && now - held.at < staleMs && alive(held.pid);
   }
 
   unlock(pid: number): void {

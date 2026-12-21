@@ -45,12 +45,18 @@ export class SyncTrigger {
     private readonly onError: (e: unknown) => void = () => {},
   ) {}
 
-  fire(): void {
+  /** A pass is running, or one is about to. */
+  get busy(): boolean {
+    return this.running || this.timer !== null;
+  }
+
+  /** `delayMs` 0 is a person asking, who should not wait for the burst window. */
+  fire(delayMs = this.debounceMs): void {
     if (this.running) {
       this.again = true;
       return;
     }
-    this.schedule(this.debounceMs);
+    this.schedule(delayMs);
   }
 
   private schedule(ms: number): void {

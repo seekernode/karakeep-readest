@@ -14,6 +14,11 @@ export interface Config {
   maxUploadsPerRun: number;
   listenHost: string;
   listenPort: number;
+  /** Where the control panel listens; null leaves it off. It has no login of its own. */
+  panelPort: number | null;
+  panelHost: string;
+  /** Host names the panel answers to besides the loopback ones. */
+  panelHostnames: string[];
 }
 
 type Env = Record<string, string | undefined>;
@@ -43,6 +48,12 @@ export function loadConfig(env: Env = process.env): Config {
     maxUploadsPerRun: positiveInt(opt("MAX_UPLOADS_PER_RUN"), 25),
     listenHost: opt("LISTEN_HOST") ?? "127.0.0.1",
     listenPort: positiveInt(opt("LISTEN_PORT"), 8787),
+    panelPort: opt("PANEL_PORT") ? positiveInt(opt("PANEL_PORT"), 0) : null,
+    panelHost: opt("PANEL_HOST") ?? "127.0.0.1",
+    panelHostnames: (opt("PANEL_HOSTNAMES") ?? "")
+      .toLowerCase()
+      .split(/[\s,]+/)
+      .filter(Boolean),
   };
   if (missing.length) throw new Error(`missing configuration: ${missing.join(", ")}`);
   return cfg;

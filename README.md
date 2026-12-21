@@ -24,7 +24,8 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
   Archiving in Karakeep removes the book from Readest; unarchiving brings it back.
 
 It runs as a small CLI next to your servers: `sync` on a timer, and optionally `serve`
-to receive Karakeep webhooks so new links appear within seconds.
+to receive Karakeep webhooks so new links appear within seconds, and to serve a small
+control panel.
 
 Status: under construction.
 
@@ -56,7 +57,7 @@ they have, because a new one would lose your place in it.
 | Command | Does |
 |---|---|
 | `sync [--dry-run] [--confirm-filter]` | one reconcile pass; `--dry-run` prints the plan and writes nothing; `--confirm-filter` applies a filter change that was held (see Sync filter) |
-| `serve` | webhook listener on `LISTEN_HOST:LISTEN_PORT`, `POST /webhook` with `Authorization: Bearer <WEBHOOK_SECRET>`; a valid call only makes a sync happen sooner |
+| `serve` | the control panel when `PANEL_PORT` is set (see Control panel), and the webhook listener on `LISTEN_HOST:LISTEN_PORT`, `POST /webhook` with `Authorization: Bearer <WEBHOOK_SECRET>`; a valid call only makes a sync happen sooner |
 | `status` | books on the shelf, highlights sent, highlights that could not be placed, items with errors, the last pass |
 | `resync <bookmarkId\|--all>` | forget recorded failures so the next sync retries them |
 | `rebuild [--dry-run]` | recreate the state database from both servers |
@@ -174,6 +175,24 @@ book needs its position mapped to a Readest location, the reverse of `locate`. I
 be a `highlights_from_karakeep` switch beside `highlights_to_karakeep`, planning its own
 actions from Karakeep's highlight list.
 
+## Control panel
+
+Set `PANEL_PORT` and `serve` also serves a web page, made for a phone, that:
+
+- shows the shelf size, the last sync, articles with errors (with a Retry button each)
+  and folder conflicts
+- has a switch for every setting above; a change is stored like `settings set` and the
+  next sync follows it, with no restart
+- edits the sync filter, after a preview of how many links match and what would join and
+  leave the shelf. A removal that is held shows with a button to confirm it
+- starts a sync, or previews what the next one would do without changing anything
+
+**The panel has no login.** Keep `PANEL_HOST` on loopback and put it behind a proxy that
+admits only you. It answers only to loopback names and those in `PANEL_HOSTNAMES`,
+refuses changes sent by other sites' pages, and never sends API keys, passwords or the
+webhook secret to the browser. The proxy must pass the browser's `Host` header through.
+It listens on its own port, so whoever can reach the webhook cannot reach the panel.
+
 ## End-to-end tests
 
 `just e2e` starts a real Karakeep (pinned to the release the spec was checked against),
@@ -187,6 +206,10 @@ called `readest` that:
   published on `127.0.0.1` with a random host port (`"127.0.0.1::8080"`)
 - accepts sign-ups at `/auth/v1/signup` and answers `/auth/v1/health`
 - issues storage URLs under `http://readest:8080`, so the bridge container can reach them
+
+The panel test drives a headless browser through the
+[agent-browser](https://github.com/vercel-labs/agent-browser) CLI, which must be on
+`PATH`. Set `AGENT_BROWSER_EXECUTABLE_PATH` to use an installed Chrome.
 
 `E2E_KEEP=1` leaves the stack running after the tests for debugging.
 

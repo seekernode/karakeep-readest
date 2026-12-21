@@ -85,3 +85,26 @@ test("a list choice survives re-linking the bookmark to a new book", () => {
   s.putLink({ bookmarkId: "a", bookHash: "h2", contentKey: "k2", tombstoned: false }, 3);
   expect(s.listChoices().get("a")).toEqual({ listId: "l", known: ["l", "m"] });
 });
+
+test("clearing one failure by key leaves the bookmark's other failures", () => {
+  const s = new State(":memory:");
+  s.recordError("bookmark:a", "upload", "boom", 1);
+  s.recordError("tags:a", "tags", "boom", 1);
+  s.putNoteFailure({ noteId: "n1", bookmarkId: "a", reason: "not-found", at: 2 });
+  expect(s.clearFailure("note:n1")).toBe(true);
+  expect(s.clearFailure("tags:a")).toBe(true);
+  expect(s.clearFailure("tags:a")).toBe(false);
+  expect(s.noteFailures()).toEqual([]);
+  expect(s.errors().map((e) => e.key)).toEqual(["bookmark:a"]);
+});
+
+test("the last change is the latest pass that did something, not the latest pass", () => {
+  const s = new State(":memory:");
+  const pass = (at: number, actions: number, dryRun = false) =>
+    s.finishRun(s.startRun(at, dryRun), at + 1, actions, 0, "");
+  pass(10, 2);
+  pass(20, 0);
+  pass(30, 5, true);
+  expect(s.lastRun()?.startedAt).toBe(20);
+  expect(s.lastRun(true)?.startedAt).toBe(10);
+});

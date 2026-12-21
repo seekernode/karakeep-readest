@@ -29,6 +29,7 @@ let env: Record<string, string> = {};
 let karakeepUrl = "";
 let readestUrl = "";
 let bridgeUrl = "";
+let panelUrl = "";
 let apiKey = "";
 let readest: Readest;
 
@@ -123,6 +124,22 @@ function sync(...flags: string[]): string {
   throw new Error("sync lock never freed");
 }
 
+let browserOpen = false;
+
+/**
+ * Drives the panel in a headless browser of its own, through the agent-browser
+ * CLI. The empty config keeps a personal one from pointing it at a browser in use.
+ */
+function browser(...args: string[]): string {
+  const own = ["--config", `${import.meta.dir}/agent-browser.json`];
+  own.push("--session", "karakeep-readest-e2e");
+  const p = Bun.spawnSync(["agent-browser", ...own, ...args], { stderr: "pipe" });
+  if (p.exitCode !== 0)
+    throw new Error(`agent-browser ${args.join(" ")}: ${p.stdout}${p.stderr.toString()}`);
+  browserOpen = args[0] !== "close";
+  return p.stdout.toString().trim();
+}
+
 async function readestToken(): Promise<string> {
   const login = await fetch(`${readestUrl}/auth/v1/token?grant_type=password`, {
     method: "POST",
@@ -209,6 +226,7 @@ beforeAll(async () => {
   };
   compose(["--profile", "bridge", "up", "-d", "bridge"]);
   bridgeUrl = hostPort("bridge", 8787);
+  panelUrl = hostPort("bridge", 8788);
   await waitFor("bridge", async () => (await fetch(`${bridgeUrl}/healthz`)).ok);
 
   await trpc("webhooks.create", {
@@ -219,6 +237,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(() => {
+  if (browserOpen) browser("close");
   if (!KEEP_STACK) compose(["--profile", "bridge", "down", "-v", "--remove-orphans"]);
 });
 
@@ -589,6 +608,56 @@ describe("folders and tags", () => {
     await invariants();
     bridgeCli("settings", "unset", "sync_query");
   }, 90_000);
+
+  test("the control panel: preview and save a filter, flip a switch, and the next sync follows", async () => {
+    const shown = (sel: string) => browser("get", "text", sel);
+    const onShelf = async () => ((await bookFor(id))?.deletedAt ?? null) === null;
+    const syncFromPanel = async () => {
+      await waitFor("idle panel", async () => shown("#sync") === "Sync now");
+      browser("click", "#sync");
+    };
+
+    browser("open", panelUrl);
+    await waitFor("panel status", async () => shown("#last").startsWith("Synced"));
+    expect(shown("#books")).toBe("1");
+
+    browser("fill", "#sync_query", "#e2epanel");
+    expect(browser("is", "enabled", "#filter-save")).toBe("false");
+    browser("click", "#filter-preview");
+    await waitFor("filter preview", async () => shown("#filter-out").includes("0 links match"));
+    expect(shown("#filter-out")).toContain("+0 / −1");
+    expect(await onShelf()).toBe(true);
+    browser("click", "#filter-save");
+    await waitFor("filter saved", async () =>
+      /^sync_query\s+#e2epanel\s+stored/m.test(bridgeCli("settings")),
+    );
+
+    // The only book would go, so the sync holds it until the panel's button is pressed.
+    await syncFromPanel();
+    await waitFor("held removal", async () => browser("is", "visible", "#hold-apply") === "true");
+    expect(await onShelf()).toBe(true);
+    browser("click", "#hold-apply");
+    await waitFor("book off the shelf", async () => !(await onShelf()));
+    expect((await getBookmark(id)).archived).toBe(false);
+
+    // With articles off, a filter that matches again brings nothing back.
+    browser("click", "#s-articles");
+    await waitFor("switch saved", async () => /^articles\s+off/m.test(bridgeCli("settings")));
+    browser("click", "#filter-reset");
+    browser("click", "#filter-preview");
+    await waitFor("reset preview", async () => shown("#filter-out").includes("+0 / −0"));
+    browser("click", "#filter-save");
+    await waitFor("filter reset", async () => /^sync_query\s+\*/m.test(bridgeCli("settings")));
+    sync();
+    expect(await onShelf()).toBe(false);
+
+    browser("click", "#s-articles");
+    await waitFor("switch back", async () => /^articles\s+on/m.test(bridgeCli("settings")));
+    await syncFromPanel();
+    await waitFor("book back on the shelf", onShelf);
+    await invariants();
+    bridgeCli("settings", "unset", "articles");
+  }, 120_000);
 
   test("the shelf command adds one Karakeep shelf the server accepts, once", async () => {
     expect(bridgeCli("shelf")).toContain("created shelf 'Karakeep'");

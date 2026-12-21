@@ -59,10 +59,13 @@ services:
       STATE_DB: /state/state.db
       LISTEN_HOST: 0.0.0.0
       LISTEN_PORT: "8787"
+      PANEL_HOST: 0.0.0.0
+      PANEL_PORT: "8788"
       # The links the tests save carry no tags; the filter test sets its own query.
       KR_SYNC_QUERY: "*"
     tmpfs:
       - /state
     ports:
       - "127.0.0.1::8787"
+      - "127.0.0.1::8788"
     profiles: [bridge]
