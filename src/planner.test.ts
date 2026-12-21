@@ -173,6 +173,45 @@ describe("plan: the reconcile table", () => {
     expect(actions).toEqual([]);
   });
 
+  test("a book in an old page layout is rebuilt only while the reader has not touched it", () => {
+    const at = (over: Partial<PlanInput>) =>
+      plan(
+        input({
+          bookmarks: [bm("a")],
+          books: [book("h")],
+          links: [link("a", "h", { layout: 1 })],
+          layout: 2,
+          ...over,
+        }),
+      ).filter((a) => a.kind === "replace");
+    const replace = [{ kind: "replace" as const, bookmarkId: "a", oldHash: "h" }];
+    expect(at({})).toEqual(replace);
+    expect(at({ notes: [note("n", "h", { deletedAt: 5 })] })).toEqual(replace);
+
+    expect(at({ links: [link("a", "h", { layout: 2 })] })).toEqual([]);
+    expect(at({ books: [book("h", { opened: true })] })).toEqual([]);
+    expect(at({ books: [book("h", { readingStatus: "reading" })] })).toEqual([]);
+    expect(at({ notes: [note("n", "h", { type: "bookmark", text: "" })] })).toEqual([]);
+    expect(
+      at({ highlights: [{ noteId: "n", highlightId: "k", bookmarkId: "a" } as HighlightLink] }),
+    ).toEqual([]);
+    expect(at({ modules: { articles: false } })).toEqual([]);
+    expect(at({ bookmarks: [bm("a", { contentKey: null })] })).toEqual([]);
+  });
+
+  test("highlights_to_karakeep off: a re-crawl still keeps a highlighted book", () => {
+    const actions = plan(
+      input({
+        bookmarks: [bm("a", { contentKey: "new" })],
+        books: [book("h")],
+        links: [link("a", "h")],
+        notes: [note("n", "h")],
+        modules: { highlightsToKarakeep: false },
+      }),
+    );
+    expect(actions).toEqual([]);
+  });
+
   test("re-crawled article never highlighted: replace the book", () => {
     const actions = plan(
       input({

@@ -332,6 +332,40 @@ describe("sync: books", () => {
     expect((await sync()).planned).toEqual([]);
   });
 
+  /** Makes a bookmark's book look like one built in the first page layout. */
+  function ageLayout(id: string, over: Partial<ReadestBook> = {}): string {
+    const { hash, ...rest } = bookOf(id);
+    const old = `old-${id}`;
+    r.books.delete(hash);
+    r.books.set(old, { ...rest, hash: old, ...over });
+    const l = state.links().find((l) => l.bookmarkId === id);
+    if (!l) throw new Error("no link");
+    state.putLink({ ...l, bookHash: old, layout: 1 }, 1);
+    return old;
+  }
+
+  test("untouched books from the old page layout are rebuilt once, in place", async () => {
+    for (const id of ["a", "opened", "bookmarked"]) k.add(id);
+    await sync();
+    const old = ageLayout("a", { createdAt: 77, tags: ["mine"] });
+    const opened = ageLayout("opened", { progress: [3, 9] });
+    const bookmarked = ageLayout("bookmarked");
+    r.addNote("n1", bookmarked, "", { type: "bookmark" });
+
+    const kinds = (await sync()).planned.map((a) => a.kind);
+    expect(kinds.filter((k) => k === "replace")).toHaveLength(1);
+    expect(hashOf("a")).not.toBe(old);
+    expect(r.books.get(old)?.deletedAt).not.toBeNull();
+    expect(bookOf("a")).toMatchObject({ createdAt: 77, tags: ["mine"], deletedAt: null });
+    expect(new TextDecoder().decode(r.files.get(`${hashOf("a")}.html`))).toContain(
+      "Open the original on example.com",
+    );
+
+    expect(hashOf("opened")).toBe(opened);
+    expect(hashOf("bookmarked")).toBe(bookmarked);
+    expect((await sync()).planned).toEqual([]);
+  });
+
   test("a dry run changes nothing", async () => {
     k.add("a");
     const report = await sync({ dryRun: true });

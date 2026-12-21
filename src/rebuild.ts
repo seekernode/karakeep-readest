@@ -1,4 +1,4 @@
-import { bookTitle, contentKey } from "./article";
+import { ARTICLE_LAYOUT, bookTitle, contentKey } from "./article";
 import { coverKey } from "./cover";
 import type { Karakeep } from "./karakeep";
 import type { BookLink, HighlightLink } from "./planner";
@@ -51,6 +51,8 @@ export async function rebuild(
       coverKey: bm && book.coverHash ? coverKey(bm, bookTitle(bm)) : null,
       // Where the book is now counts as where the bridge filed it.
       folder: book.groupName ?? null,
+      // Which layout it was built in is not recorded in Readest; leave the file alone.
+      layout: ARTICLE_LAYOUT,
     });
     const live = notes.filter((n) => n.bookHash === book.hash && !n.deletedAt && n.text);
     if (!bm || live.length === 0) continue;

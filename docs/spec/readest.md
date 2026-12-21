@@ -107,6 +107,16 @@ The sanitizer forbids `script, style, iframe, object, embed, form, input` and th
 `srcset` attribute (`utils/sanitize.ts:137-138`): video embeds vanish silently, `<img src>`
 survives, `data:` URIs pass.
 
+Readability (0.6.0) shapes what the bridge can add to the page:
+
+- It removes the first `h1`/`h2` that repeats the page's `<title>` (`Readability.js:1105`,
+  `:2677`), so the article title is an `h3`.
+- It keeps the best-scoring container and drops neighbours that are mostly links
+  (`Readability.js:1431-1480`), so the title and source link go inside the element that
+  holds most of the text.
+- A tapped link in the reader asks first, then opens the system browser
+  (`app/reader/components/ExternalLinkConfirm.tsx`).
+
 ## Notes (highlights)
 
 A highlight made in the app arrives on pull as a `notes` row:

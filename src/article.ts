@@ -83,6 +83,7 @@ export interface BuildOptions {
 interface El {
   tagName: string;
   isConnected: boolean;
+  children: ArrayLike<El>;
   innerHTML: string;
   textContent: string | null;
   getAttribute(name: string): string | null;
@@ -108,9 +109,17 @@ const DEFAULT_MAX_INLINE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_MAX_IMAGE_WIDTH = 1200;
 
 /**
+ * Version of the page `buildArticle` lays out. Raising it rebuilds every book
+ * the reader has not opened or marked yet (see planner.ts); books they have
+ * started keep the file, and so the positions, they were read in.
+ */
+export const ARTICLE_LAYOUT = 2;
+
+/**
  * Turns a Karakeep article fragment into a standalone HTML book for Readest:
- * a titled page, video embeds as watch links (Readest's sanitizer drops
- * iframes silently), and images inlined as data URIs so they work offline.
+ * a titled page that links to the original, video embeds as watch links
+ * (Readest's sanitizer drops iframes silently), and images inlined as data
+ * URIs so they work offline.
  */
 export async function buildArticle(
   input: ArticleInput,
@@ -126,19 +135,50 @@ export async function buildArticle(
   for (const s of Array.from(root.querySelectorAll("source"))) s.remove();
   const images = await inlineImages(root, input.url, opts);
 
-  const title = escapeHtml(input.title);
-  const source = `<a href="${escapeAttr(input.url)}">${escapeHtml(safeHost(input.url) ?? input.url)}</a>`;
+  const body = mainContainer(root);
+  body.innerHTML = pageHeader(input) + body.innerHTML;
+
   const html =
     "<!doctype html>\n<html><head>" +
     '<meta charset="utf-8">' +
     `<meta name="karakeep-bookmark" content="${escapeAttr(input.bookmarkId)}">` +
-    `<title>${title}</title>` +
+    `<title>${escapeHtml(input.title)}</title>` +
     "</head><body><article>" +
-    `<h1>${title}</h1><p>${source}</p>` +
     root.innerHTML +
     "</article></body></html>\n";
   return { html, bytes: new TextEncoder().encode(html), images };
 }
+
+/**
+ * The title and a link to the original. The title is an `h3` because Readest
+ * runs the page through Readability, which removes an `h1` or `h2` that
+ * repeats the page's `<title>`.
+ */
+function pageHeader({ title, url }: ArticleInput): string {
+  const heading = `<h3>${escapeHtml(title)}</h3>`;
+  const host = /^https?:/i.test(url) ? safeHost(url) : null;
+  if (!host) return heading;
+  return `${heading}<p><a href="${escapeAttr(url)}">Open the original on ${escapeHtml(host)}</a></p>`;
+}
+
+/**
+ * The element holding most of the article's text. Readability keeps only the
+ * best-scoring container and drops short neighbours, so the page header has to
+ * go inside it to reach the reader.
+ */
+function mainContainer(root: El): El {
+  let el = root;
+  for (;;) {
+    const half = textLength(el) / 2;
+    const next = Array.from(el.children).find(
+      (c) => /^(DIV|ARTICLE|SECTION|MAIN)$/.test(c.tagName) && textLength(c) > half,
+    );
+    if (!next) return el;
+    el = next;
+  }
+}
+
+const textLength = (el: El) => (el.textContent ?? "").replace(/\s+/g, "").length;
 
 interface Video {
   provider: "YouTube" | "Vimeo";

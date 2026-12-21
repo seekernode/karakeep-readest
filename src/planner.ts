@@ -30,6 +30,8 @@ export interface RBook {
   deletedAt: number | null;
   groupName?: string | null;
   tags?: string[] | null;
+  /** The reader has a saved position in it. */
+  opened?: boolean;
 }
 
 export interface RNote {
@@ -59,6 +61,8 @@ export interface BookLink {
   tags?: string[] | null;
   /** Tombstoned because the bookmark left the sync filter. */
   filtered?: boolean;
+  /** The page layout the book was built in (see `ARTICLE_LAYOUT`). */
+  layout?: number;
 }
 
 /** A Karakeep highlight the bridge created from a Readest note. */
@@ -81,6 +85,8 @@ export interface PlanInput {
   modules?: Partial<Modules>;
   /** The Karakeep folder; folder actions are planned only when it is set. */
   folderRoot?: string;
+  /** The current page layout; books in an older one are rebuilt while untouched. */
+  layout?: number;
 }
 
 export type FolderMode = "off" | "one-way" | "two-way";
@@ -171,9 +177,8 @@ export function plan(s: PlanInput): Action[] {
       (n.text ?? "").trim() !== "" &&
       linkByHash.has(n.bookHash),
   );
-  const liveNotesByHash = new Set(
-    highlightNotes.filter((n) => !n.deletedAt).map((n) => n.bookHash),
-  );
+  // Every kind of note, whatever the switches: rebuilding the book would lose it.
+  const annotated = new Set(s.notes.filter((n) => !n.deletedAt).map((n) => n.bookHash));
   const bookmarksWithHighlights = new Set(s.highlights.map((h) => h.bookmarkId));
 
   const highlightActions: Action[] = [];
@@ -257,8 +262,13 @@ export function plan(s: PlanInput): Action[] {
       continue;
     }
     const recrawled = b.contentKey !== null && b.contentKey !== l.contentKey;
-    const highlighted = liveNotesByHash.has(l.bookHash) || bookmarksWithHighlights.has(id);
-    if (m.articles && recrawled && !highlighted) {
+    const outdated =
+      b.contentKey !== null &&
+      (l.layout ?? 1) < (s.layout ?? 1) &&
+      !book.opened &&
+      book.readingStatus !== "reading";
+    const marked = annotated.has(l.bookHash) || bookmarksWithHighlights.has(id);
+    if (m.articles && (recrawled || outdated) && !marked) {
       bookActions.push({ kind: "replace", bookmarkId: id, oldHash: l.bookHash });
       continue;
     }

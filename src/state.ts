@@ -126,6 +126,9 @@ export class State {
     // bookmark left the filter, so it is not mistaken for a book deleted in Readest.
     if (!cols.includes("filtered"))
       this.db.exec("ALTER TABLE links ADD COLUMN filtered INTEGER NOT NULL DEFAULT 0");
+    // Added with the second page layout; every book from before is in the first.
+    if (!cols.includes("layout"))
+      this.db.exec("ALTER TABLE links ADD COLUMN layout INTEGER NOT NULL DEFAULT 1");
   }
 
   close(): void {
@@ -149,10 +152,11 @@ export class State {
           folder: string | null;
           tags: string | null;
           filtered: number;
+          layout: number;
         },
         []
       >(
-        "SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder, tags, filtered FROM links",
+        "SELECT bookmark_id, book_hash, content_key, tombstoned, cover_key, folder, tags, filtered, layout FROM links",
       )
       .all()
       .map((r) => ({
@@ -164,17 +168,18 @@ export class State {
         folder: r.folder,
         tags: r.tags === null ? null : (JSON.parse(r.tags) as string[]),
         filtered: r.filtered === 1,
+        layout: r.layout,
       }));
   }
 
   putLink(l: BookLink, now: number): void {
     this.db
       .query(
-        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key, folder, tags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        `INSERT INTO links (bookmark_id, book_hash, content_key, tombstoned, updated_at, cover_key, folder, tags, layout)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (bookmark_id) DO UPDATE SET
            book_hash = ?2, content_key = ?3, tombstoned = ?4, updated_at = ?5, cover_key = ?6,
-           folder = ?7, tags = ?8, filtered = 0`,
+           folder = ?7, tags = ?8, layout = ?9, filtered = 0`,
       )
       .run(
         l.bookmarkId,
@@ -185,6 +190,7 @@ export class State {
         l.coverKey ?? null,
         l.folder ?? null,
         l.tags == null ? null : JSON.stringify(l.tags),
+        l.layout ?? 1,
       );
   }
 

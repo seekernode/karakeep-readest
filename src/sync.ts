@@ -1,4 +1,5 @@
 import {
+  ARTICLE_LAYOUT,
   type ArticleSource,
   articleSource,
   bookTitle,
@@ -183,6 +184,7 @@ export async function runSync(
       deletedAt: b.deletedAt ?? null,
       groupName: b.groupName ?? null,
       tags: b.tags ?? null,
+      opened: b.progress != null,
     })),
     notes,
     links,
@@ -190,6 +192,7 @@ export async function runSync(
     failedNotes: state.noteFailures().map((f) => f.noteId),
     modules: settings,
     folderRoot: filing ? deps.groupName : undefined,
+    layout: ARTICLE_LAYOUT,
   });
 
   const attempts = new Map(state.errors().map((e) => [e.key, e.attempts]));
@@ -624,7 +627,7 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
     metadataUpdatedAt: t,
     readingStatus: existing?.readingStatus ?? "unread",
     readingStatusUpdatedAt: existing?.readingStatusUpdatedAt ?? t,
-    createdAt: existing?.createdAt ?? t,
+    createdAt: existing?.createdAt ?? old?.createdAt ?? t,
     updatedAt: t,
     uploadedAt: t,
     deletedAt: null,
@@ -643,6 +646,7 @@ async function upload(ctx: Ctx, bookmarkId: string, oldHash: string | null): Pro
       coverKey: cover?.key,
       folder: kept ? filed : groupName,
       tags: mirrored ?? prevLink?.tags ?? null,
+      layout: ARTICLE_LAYOUT,
     },
     t,
   );

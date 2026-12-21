@@ -4,6 +4,7 @@
 // bookmark, and archive/unarchive in Karakeep tombstones/resurrects the book.
 // Needs docker and E2E_READEST_COMPOSE (see README, "End-to-end tests").
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { imageType } from "../src/cover";
 import { groupIdFor, partialMD5 } from "../src/fingerprint";
@@ -131,19 +132,19 @@ async function readestToken(): Promise<string> {
   return ((await login.json()) as { access_token: string }).access_token;
 }
 
-/** A book's cover as a Readest app downloads it. */
-async function readestCover(hash: string): Promise<Uint8Array> {
+/** A book's file or cover as a Readest app downloads it. */
+async function readestFile(hash: string, name: string): Promise<Uint8Array> {
   const token = await readestToken();
   const sub = JSON.parse(atob(token.split(".")[1] as string)).sub as string;
-  const q = new URLSearchParams({ fileKey: `${sub}/Readest/Books/${hash}/cover.png` });
+  const q = new URLSearchParams({ fileKey: `${sub}/Readest/Books/${hash}/${name}` });
   const res = await fetch(`${readestUrl}/api/storage/download?${q}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`cover download URL: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw new Error(`${name} download URL: ${res.status} ${await res.text()}`);
   // The URL names the server as the bridge container sees it; fetch it via the host port.
   const url = new URL(((await res.json()) as { downloadUrl: string }).downloadUrl);
   const file = await fetch(`${readestUrl}${url.pathname}${url.search}`);
-  if (!file.ok) throw new Error(`cover download: ${file.status}`);
+  if (!file.ok) throw new Error(`${name} download: ${file.status}`);
   return new Uint8Array(await file.arrayBuffer());
 }
 
@@ -259,12 +260,25 @@ describe("full cycle", () => {
     sync();
     const book = (await bookFor(bookmarkId)) as ReadestBook;
     expect(book.hash).toBe(hash);
-    const cover = await readestCover(hash);
+    const cover = await readestFile(hash, "cover.png");
     expect(cover).toEqual(await karakeepAsset(banner.id));
     expect(imageType(cover)).not.toBeNull();
     expect(book.coverHash).toBe(partialMD5(cover));
     expect(book.coverUpdatedAt).toBeGreaterThan(0);
   }, 70_000);
+
+  test("the reader shows the title and a link to the original at the top", async () => {
+    const file = new TextDecoder().decode(await readestFile(hash, `${hash}.html`));
+    // Readest shows what Readability keeps of an HTML book.
+    const doc = parseHTML(file).document as unknown as ConstructorParameters<typeof Readability>[0];
+    const shown = parseHTML(
+      `<html><body>${new Readability(doc).parse()?.content}</body></html>`,
+    ).document;
+    expect(shown.querySelector("h3")?.textContent).toBe("A Field Guide to Quiet Lighthouses");
+    const link = shown.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("http://fixtures/article.html");
+    expect(link?.textContent).toBe("Open the original on fixtures");
+  });
 
   test("a Readest highlight lands in Karakeep at the quote's offsets", async () => {
     const t = Date.now();
@@ -369,7 +383,7 @@ describe("full cycle", () => {
     expect(crawled.assets?.some((a) => a.assetType === "bannerImage")).toBe(false);
     sync();
     const book = await waitFor("second book", () => bookFor(secondId));
-    const cover = await readestCover(book.hash);
+    const cover = await readestFile(book.hash, "cover.png");
     expect(imageType(cover)).toBe("png");
     const view = new DataView(cover.buffer, cover.byteOffset);
     expect([view.getUint32(16), view.getUint32(20)]).toEqual([600, 900]);

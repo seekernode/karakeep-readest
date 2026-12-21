@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { Readability } from "@mozilla/readability";
+import { parseHTML } from "linkedom";
 import {
   type ArticleInput,
   articleSource,
@@ -32,8 +34,6 @@ describe("buildArticle page", () => {
     const { html } = await buildArticle(input("<div><p>Body text.</p></div>"));
     expect(html).toStartWith("<!doctype html>");
     expect(html).toContain("<title>A &lt;Synthetic&gt; Title</title>");
-    expect(html).toContain("<h1>A &lt;Synthetic&gt; Title</h1>");
-    expect(html).toContain('<a href="https://blog.example.com/posts/one">blog.example.com</a>');
     expect(html).toContain("<p>Body text.</p>");
   });
 
@@ -48,6 +48,46 @@ describe("buildArticle page", () => {
     const a = await buildArticle(input("<p>x</p>"));
     const b = await buildArticle(input("<p>x</p>"));
     expect(a.bytes).toEqual(b.bytes);
+  });
+});
+
+/** The book as the reader shows it: Readest runs every HTML book through Readability. */
+function asRead(html: string) {
+  const { document } = parseHTML(html);
+  const content =
+    new Readability(document as unknown as ConstructorParameters<typeof Readability>[0]).parse()
+      ?.content ?? "";
+  return parseHTML(`<!doctype html><html><body>${content}</body></html>`).document;
+}
+
+describe("buildArticle title and source link", () => {
+  const para = (n: number) =>
+    `<p>Paragraph ${n} has several clauses, enough commas, and plenty of plain words, so the reader's extractor scores it as real article text.</p>`;
+  const body = [1, 2, 3, 4, 5, 6].map(para).join("");
+  const shapes: Record<string, string> = {
+    "one wrapper": `<div id="readability-page-1" class="page">${body}</div>`,
+    "nested wrappers": `<div id="readability-page-1"><div><article><div>${body}</div></article></div></div>`,
+    "a preamble beside the body": `<div id="readability-page-1"><div><div><p>By A. Writer</p></div><section>${body}</section><div><p>Tagged: lamps</p></div></div></div>`,
+    "no wrapper": body,
+  };
+  for (const [name, html] of Object.entries(shapes)) {
+    test(`both survive the reader's extraction: ${name}`, async () => {
+      const doc = asRead((await buildArticle(input(html))).html);
+      const titles = [...doc.querySelectorAll("h1, h2, h3")].filter(
+        (h) => h.textContent === "A <Synthetic> Title",
+      );
+      expect(titles).toHaveLength(1);
+      const links = [...doc.querySelectorAll('a[href="https://blog.example.com/posts/one"]')];
+      expect(links.map((a) => a.textContent)).toEqual(["Open the original on blog.example.com"]);
+      const text = doc.body.textContent ?? "";
+      expect(text.indexOf("Open the original")).toBeLessThan(text.indexOf("Paragraph 1"));
+      expect(text).toContain("Paragraph 6");
+    });
+  }
+
+  test("no link when the address is not a web page", async () => {
+    const { html } = await buildArticle(input(body, { url: "javascript:alert(1)" }));
+    expect(html).not.toContain("<a ");
   });
 });
 

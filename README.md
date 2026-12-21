@@ -6,6 +6,7 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
 - Every unarchived Karakeep link with readable content that matches your sync filter
   (by default, links tagged `article` or `to-readest`) shows up in a **Karakeep** folder
   in your Readest library, as an HTML book with its images embedded.
+- Each book opens with the article's title and a link to the original page.
 - Your manual Karakeep lists become folders inside it: a link in list "Tech" is in
   `Karakeep/Tech`, a nested list "Rust" under it in `Karakeep/Tech/Rust`, and a link in
   no list in `Karakeep` itself. Moving a link between lists, or renaming a list, moves
@@ -44,6 +45,10 @@ Status: under construction.
    what makes a link that just got its `article` tag show up within seconds. Karakeep refuses to
    call private addresses unless the listener's hostname is in its
    `CRAWLER_ALLOWED_INTERNAL_HOSTNAMES`.
+
+When a new version changes how the book page is laid out, books you have not opened,
+highlighted or bookmarked are rebuilt with it on the next passes. The rest keep the file
+they have, because a new one would lose your place in it.
 
 ## Commands
 
