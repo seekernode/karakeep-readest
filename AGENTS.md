@@ -2,7 +2,7 @@
 
 A bridge that keeps a Readest library in step with a Karakeep reading list:
 unarchived Karakeep articles become HTML books in a Readest folder, Readest
-highlights become Karakeep highlights, and finishing a book archives it.
+highlights become Karakeep highlights, and (when switched on) finishing a book archives it.
 
 ## Rules
 

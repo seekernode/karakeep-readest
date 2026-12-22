@@ -1,7 +1,8 @@
 // Full cycle against real servers started by e2e/compose.yml: a link saved in
 // Karakeep becomes a Readest book, a Readest highlight becomes a Karakeep
-// highlight at the right offsets, finishing or deleting a book archives the
-// bookmark, and archive/unarchive in Karakeep tombstones/resurrects the book.
+// highlight at the right offsets, finishing a book leaves Karakeep alone until
+// archive_on_finish is switched on, then finishing or deleting a book archives
+// the bookmark, and archive/unarchive in Karakeep tombstones/resurrects the book.
 // Needs docker and E2E_READEST_COMPOSE (see README, "End-to-end tests").
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Readability } from "@mozilla/readability";
@@ -360,6 +361,21 @@ describe("full cycle", () => {
     expect(((await res.json()) as { highlights: unknown[] }).highlights).toHaveLength(0);
   });
 
+  test("by default a finished book stays on the shelf and its bookmark unarchived", async () => {
+    const book = await bookFor(bookmarkId);
+    if (!book) throw new Error("book missing");
+    const t = Date.now();
+    await readestPush({
+      books: [{ ...book, readingStatus: "finished", readingStatusUpdatedAt: t, updatedAt: t }],
+    });
+    sync();
+    expect((await getBookmark(bookmarkId)).archived).toBe(false);
+    const after = await bookFor(bookmarkId);
+    expect(after?.deletedAt ?? null).toBeNull();
+    expect(after?.readingStatus).toBe("finished");
+    bridgeCli("settings", "set", "archive_on_finish", "on");
+  }, 30_000);
+
   test("marking the book finished archives the bookmark", async () => {
     const book = await bookFor(bookmarkId);
     if (!book) throw new Error("book missing");
@@ -416,6 +432,7 @@ describe("full cycle", () => {
     await readestPush({ books: [{ ...book, deletedAt: t, updatedAt: t }] });
     sync();
     expect((await getBookmark(id)).archived).toBe(true);
+    bridgeCli("settings", "unset", "archive_on_finish");
   }, 60_000);
 
   test("a second pass right after changes nothing", () => {

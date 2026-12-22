@@ -106,7 +106,7 @@ export const SPECS = {
   }),
   archive_on_finish: spec({
     field: "archiveOnFinish",
-    default: true,
+    default: false,
     parse: bool,
     help: "finishing or deleting a book in Readest archives the bookmark",
   }),

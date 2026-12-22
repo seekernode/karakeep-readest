@@ -217,8 +217,13 @@ beforeEach(() => {
   };
 });
 
-// Most tests are about other modules, so they sync every bookmark.
-const EVERYTHING: Settings = { ...DEFAULT_SETTINGS, syncQuery: "*", excludeDomains: [] };
+// Most tests are about other modules, so they sync every bookmark with every module on.
+const EVERYTHING: Settings = {
+  ...DEFAULT_SETTINGS,
+  archiveOnFinish: true,
+  syncQuery: "*",
+  excludeDomains: [],
+};
 
 const sync = (opts?: { dryRun?: boolean }) => runSync(deps, opts);
 const hashOf = (bookmarkId: string) =>
@@ -585,14 +590,27 @@ describe("sync: settings", () => {
     expect(r.covers.has(hash)).toBe(true);
   });
 
+  test("by default a finished book stays on the shelf and its bookmark unarchived", async () => {
+    k.add("a");
+    k.add("b");
+    await sync();
+    bookOf("a").readingStatus = "finished";
+    bookOf("b").deletedAt = clock;
+    await sync();
+    expect(k.bookmarks.get("a")?.archived).toBe(false);
+    expect(bookOf("a")).toMatchObject({ deletedAt: null, readingStatus: "finished" });
+    expect(k.bookmarks.get("b")?.archived).toBe(false);
+    expect(bookOf("b").deletedAt).not.toBeNull();
+    expect((await sync()).planned).toEqual([]);
+  });
+
   test("a stored change applies to the very next pass", async () => {
     k.add("a");
     await sync();
-    state.setSetting("archive_on_finish", "off", 1);
     bookOf("a").readingStatus = "finished";
     await sync();
     expect(k.bookmarks.get("a")?.archived).toBe(false);
-    state.setSetting("archive_on_finish", "on", 2);
+    state.setSetting("archive_on_finish", "on", 1);
     await sync();
     expect(k.bookmarks.get("a")?.archived).toBe(true);
   });

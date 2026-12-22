@@ -3,10 +3,10 @@ import { DEFAULT_SETTINGS, normalise, resolveSettings } from "./settings";
 import { State } from "./state";
 
 describe("settings", () => {
-  test("defaults keep every module on", () => {
+  test("defaults keep every module on except archive_on_finish", () => {
     expect(DEFAULT_SETTINGS).toEqual({
       articles: true,
-      archiveOnFinish: true,
+      archiveOnFinish: false,
       highlightsToKarakeep: true,
       covers: true,
       webhook: true,
@@ -24,9 +24,9 @@ describe("settings", () => {
   test("env replaces the default, a stored value replaces the env", () => {
     const r = resolveSettings(
       { KR_COVERS: "off", KR_WEBHOOK: "off" },
-      { webhook: "on", archive_on_finish: "false" },
+      { webhook: "on", archive_on_finish: "true" },
     );
-    expect(r.settings).toMatchObject({ covers: false, webhook: true, archiveOnFinish: false });
+    expect(r.settings).toMatchObject({ covers: false, webhook: true, archiveOnFinish: true });
     expect(r.sources).toMatchObject({
       covers: "env",
       webhook: "stored",

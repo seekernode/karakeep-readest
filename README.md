@@ -20,8 +20,9 @@ Read your [Karakeep](https://github.com/karakeep-app/karakeep) articles in
   theirs on later passes, without being re-uploaded.
 - Highlights (and their notes) you make in Readest are added to the Karakeep bookmark at
   the same spot.
-- Marking a book Finished, or deleting it in Readest, archives the bookmark in Karakeep.
-  Archiving in Karakeep removes the book from Readest; unarchiving brings it back.
+- Archiving in Karakeep removes the book from Readest; unarchiving brings it back.
+  Finishing or deleting a book in Readest leaves Karakeep alone unless you turn on
+  `archive_on_finish`, which archives its bookmark.
 
 It runs as a small CLI next to your servers: `sync` on a timer, and optionally `serve`
 to receive Karakeep webhooks so new links appear within seconds, and to serve a small
@@ -80,7 +81,7 @@ karakeep-readest settings unset covers       # back to the env value or the defa
 | Setting | Default | Off means |
 |---|---|---|
 | `articles` | on | no new books, no re-uploads after a recrawl, nothing removed or brought back when you archive or unarchive in Karakeep. Books already on the shelf stay |
-| `archive_on_finish` | on | finishing or deleting a book in Readest leaves the bookmark unarchived. A finished book stays on the shelf; a deleted one stays deleted |
+| `archive_on_finish` | off | finishing or deleting a book in Readest leaves the bookmark unarchived. A finished book stays on the shelf; a deleted one stays deleted. On: finishing or deleting a book archives its bookmark |
 | `highlights_to_karakeep` | on | highlights are not sent to Karakeep (and deleting one does not remove it there). Switching back on sends the ones made meanwhile |
 | `covers` | on | new books get no cover. Switching back on gives every book its cover on later passes, without re-uploading the books |
 | `webhook` | on | `serve` answers authorised webhook calls with `204` and does not sync; the timer still does |
